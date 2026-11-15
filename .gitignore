@@ -1,0 +1,17 @@
+# raw inputs are rebuilt by code from frozen manifests; never committed
+data/raw/
+# secrets and local environment (the Gurobi WLS license stays in ~/.gurobi on the host)
+.env
+*.lic
+# python
+__pycache__/
+*.pyc
+.pytest_cache/
+*.egg-info/
+build/
+dist/
+.venv/
+# editors and OS
+.vscode/
+.idea/
+.DS_Store
