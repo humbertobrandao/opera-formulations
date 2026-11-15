@@ -1,0 +1,4 @@
+# result archives are binary parts; never diff or normalize them
+results/**/*.part* binary
+*.npz binary
+*.zst binary

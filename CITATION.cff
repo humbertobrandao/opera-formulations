@@ -1,0 +1,14 @@
+cff-version: 1.2.0
+message: "If you use this code, please cite the article once it is published; until then, cite this repository."
+title: "opera-formulations: exact decision methods for threshold-consensus ensemble selection"
+authors:
+  - family-names: "Brandão"
+    given-names: "Humberto"
+  - family-names: "Lopes"
+    given-names: "Assucena"
+  - family-names: "Cerri"
+    given-names: "Ricardo"
+repository-code: "https://github.com/humbertobrandao/opera-formulations"
+license: MIT
+version: 0.0.1
+date-released: 2026-11-15
