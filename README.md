@@ -12,9 +12,13 @@ under the MIT license and is deposited on Zenodo with a DOI.
 
 ## Status
 
-Scaffold only: images, the single entry point `tools/run.sh`, the compliance
-checker and a solver smoke test. The methods are added in later branches,
-following the experiment specification of plan 005.
+Scaffold (images, the single entry point `tools/run.sh`, the compliance
+checker and a solver smoke test) plus the instance core: the score matrices
+B, P and R built from archived calibrated probabilities, payoffs, profiles,
+the exact evaluator of a selection, enumeration of all selections (m <= 25),
+the record reference and the audit targets. Bounds, the region search and the
+certificate verifier follow in later branches, in the order of the experiment
+specification (plan 005, revision 1).
 
 ## Layout
 
@@ -24,6 +28,9 @@ tools/run.sh               single entry point; every command runs inside an imag
 tools/repo_check.py        compliance checker (run before and after each campaign)
 tools/repo_check_selftest.py
 src/opf/                   package (python -m opf ...)
+  instance.py              B, P, R matrices, payoffs, profiles, audit targets
+  evaluate.py              exact evaluator, enumeration, record reference
+  artifacts.py             archived registers and matrices; rebuild check
 tests/                     test suite, run by every image build
 data/raw/                  raw inputs, never committed (rebuilt from frozen manifests)
 results/                   results and logs, committed right after each run
@@ -59,6 +66,17 @@ nohup tools/run.sh smoke --size both > results/logs/smoke-highs.log 2>&1 &
 IMAGE=opera-formulations:gurobi nohup tools/run.sh smoke --size both > results/logs/smoke-gurobi.log 2>&1 &
 IMAGE=opera-formulations:cplex  nohup tools/run.sh smoke --size both > results/logs/smoke-cplex.log 2>&1 &
 tail -f results/logs/smoke-highs.log
+```
+
+Archived audit runs are read from a copy of the audit repository results,
+extracted outside its clone into `data/raw/` (never committed). The rebuild
+check and the instance summary then run as:
+
+```
+nohup tools/run.sh check-matrices --root data/raw/audit-pilot/results --dataset german --seed 0 \
+    > results/logs/check-matrices-german.log 2>&1 &
+nohup tools/run.sh instance --root data/raw/audit-pilot/results --dataset german --rep P --D 1000 \
+    --rho 5 --expensive FN --enumerate > results/logs/instance-german-P.log 2>&1 &
 ```
 
 The large smoke instance has 2,500 variables, more than the size-limited

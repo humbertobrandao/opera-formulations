@@ -5,6 +5,14 @@
     python -m opf smoke [--size small|large|both] [--solvers highs,gurobi,cplex] [--seed 0]
                                            solve the same knapsack with every back end and
                                            check each answer in integer arithmetic
+    python -m opf check-matrices --root DIR [--dataset german] [--seed 0]
+                                           rebuild B, P and R of every archived audit run from
+                                           its register and compare element by element
+    python -m opf instance --root DIR --dataset german [--seed 0] [--rep P] [--D 1000]
+                           [--rho 5] [--expensive FN] [--enumerate]
+                                           build one instance, print its size, trivial bounds,
+                                           record reference and audit targets; optionally the
+                                           exact optimum by enumeration (m <= 25)
 
 Exit code 0 means success; 1 means a check failed or a requested back end is missing.
 """
@@ -15,6 +23,10 @@ import argparse
 import os
 import platform
 import sys
+import time
+from fractions import Fraction
+
+import numpy as np
 
 from . import __version__
 from .log import say
@@ -84,6 +96,56 @@ def cmd_smoke(args) -> int:
     return 1 if failures else 0
 
 
+def cmd_check_matrices(args) -> int:
+    from .artifacts import check_matrices
+    tag = "check-matrices"
+    say(tag, f"root={args.root} dataset={args.dataset or 'all'} seed={args.seed if args.seed is not None else 'all'}")
+    rep = check_matrices(args.root, args.dataset, args.seed, progress=lambda msg: say(tag, msg))
+    for (D, r), count in sorted(rep.by_cell.items()):
+        say(tag, f"D={D:<5d} {r}: {count} file(s)")
+    for line in rep.failures:
+        say(tag, f"FAIL {line}")
+    ok = rep.files > 0 and rep.different == 0 and not rep.failures
+    say(tag, f"{'PASS' if ok else 'FAIL'}: {rep.files} file(s), {rep.elements} element(s), "
+             f"{rep.different} different")
+    return 0 if ok else 1
+
+
+MARGINS = (Fraction(0), Fraction(1, 100), Fraction(5, 100))
+
+
+def cmd_instance(args) -> int:
+    from .artifacts import find_register, load_register
+    from .evaluate import enumerate_all, reference_h0
+    from .instance import Payoffs, build_instance, target_from_margin
+    tag = f"instance {args.dataset} s{args.seed} {args.rep} D={args.D} rho={args.rho} {args.expensive}"
+    reg = load_register(find_register(args.root, args.dataset, args.seed))
+    payoffs = Payoffs.from_ratio(args.rho, args.expensive)
+    inst = build_instance(reg.prob, reg.y, args.rep, args.D, payoffs, reg.model_ids)
+    prof = inst.profiles
+    say(tag, f"register {reg.run_id}: n={prof.n_cases} positives={prof.n_cases_pos} m={prof.m}")
+    say(tag, f"payoffs a={payoffs.a} b={payoffs.b}; profiles N={prof.N} "
+             f"(N+={prof.positive.size}, N-={prof.negative.size}, zero-weight rows dropped={prof.zero_weight_rows})")
+    levels = [int(np.unique(prof.A[:, j]).size) for j in range(prof.m)]
+    say(tag, f"distinct values per column among profiles: min={min(levels)} max={max(levels)}; "
+             f"largest score Q={prof.Q}")
+    say(tag, f"pair matrix N+ x N- = {prof.positive.size * prof.negative.size} "
+             f"({8 * prof.positive.size * prof.negative.size / 1e6:.1f} MB in int64)")
+    v_h0 = reference_h0(inst.P_profiles)
+    say(tag, f"H_free={prof.h_free} H_obs={prof.h_obs} V_h0={v_h0} (computed on P with D={args.D})")
+    for eps in MARGINS:
+        K = target_from_margin(v_h0, prof.n_cases, payoffs, eps)
+        say(tag, f"target h0 margin {eps}: K={K} (GO iff some rule reaches {K + 1})")
+    if args.enumerate:
+        t0 = time.perf_counter()
+        res = enumerate_all(prof)
+        secs = time.perf_counter() - t0
+        sel = [j for j, b in enumerate(res.optimum.x) if b]
+        say(tag, f"enumeration: U*={res.optimum.value} t*={res.optimum.t} selection={sel} "
+                 f"({res.selections} selections, {secs:.1f} s)")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="opf", description="opera-formulations command line")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -92,8 +154,22 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--size", choices=["small", "large", "both"], default="small")
     p.add_argument("--solvers", default="", help="comma-separated list; default: all available")
     p.add_argument("--seed", type=int, default=0)
+    p = sub.add_parser("check-matrices", help="rebuild archived matrices and compare")
+    p.add_argument("--root", required=True, help="results directory copied from the audit repository")
+    p.add_argument("--dataset", default=None)
+    p.add_argument("--seed", type=int, default=None)
+    p = sub.add_parser("instance", help="build one instance and print its summary")
+    p.add_argument("--root", required=True)
+    p.add_argument("--dataset", required=True)
+    p.add_argument("--seed", type=int, default=0)
+    p.add_argument("--rep", choices=["B", "P", "R"], default="P")
+    p.add_argument("--D", type=int, default=1000)
+    p.add_argument("--rho", type=int, default=5)
+    p.add_argument("--expensive", choices=["FN", "FP"], default="FN")
+    p.add_argument("--enumerate", action="store_true", help="exact optimum by enumeration (m <= 25)")
     args = parser.parse_args(argv)
-    return {"env": cmd_env, "smoke": cmd_smoke}[args.command](args)
+    return {"env": cmd_env, "smoke": cmd_smoke, "check-matrices": cmd_check_matrices,
+            "instance": cmd_instance}[args.command](args)
 
 
 if __name__ == "__main__":
