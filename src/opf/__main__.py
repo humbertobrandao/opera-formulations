@@ -2,7 +2,7 @@
 
     python -m opf env                      versions of Python, packages and solver back ends,
                                            and the provenance variables set by tools/run.sh
-    python -m opf smoke [--size small|large|both] [--solvers highs,gurobi,cplex] [--seed 0]
+    python -m opf smoke [--size small|large|both] [--solvers highs,gurobi] [--seed 0]
                                            solve the same knapsack with every back end and
                                            check each answer in integer arithmetic
     python -m opf check-matrices --root DIR [--dataset german] [--seed 0]
@@ -33,8 +33,7 @@ from .log import say
 from . import solvers
 
 SMALL_N = 16      # enumerable: 65,536 subsets
-LARGE_N = 2500    # above the 2,000-variable limit of the size-limited Gurobi
-                  # license and the 1,000-variable limit of the CPLEX community edition
+LARGE_N = 2500    # above the 2,000-variable limit of the size-limited Gurobi license
 
 
 def cmd_env(_args) -> int:

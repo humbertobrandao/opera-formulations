@@ -42,11 +42,10 @@ MAX_FILE_BYTES = 95_000_000
 # Branch names allowed in this repository.
 BRANCH_PATTERN = re.compile(r"^(main|paper|pilot|campaign-[a-z0-9-]+|study-[a-z0-9-]+|infra-[a-z0-9-]+)$")
 
-# Criterion, measure, study and contribution identifiers of the experimental plan
-# (plan 005 and its experiment specification): Q1-Q3 and V1-V4 are the decision
-# criteria of phases 0 and 1, M1-M4 the phase 0 measures, E0-E5 the studies and
-# C1-C6 the contributions. Update this line when another plan is approved.
-HYPOTHESIS_ID = re.compile(r"\b(Q[1-3]|V[1-4]|M[1-4]|E[0-5]|C[1-6])\b")
+# Identifiers a CAMPAIGN.md must name (plan 009): HP is the main hypothesis,
+# HA1-HA3 the supporting hypotheses of its Section 7, and "plan 009 Section x.y"
+# points to the block of the experiment specification that the campaign runs.
+HYPOTHESIS_ID = re.compile(r"\b(HP|HA[1-3])\b|\bplan 009 Section \d+(?:\.\d+)*")
 
 # Commit subject: "<scope>: <imperative sentence>", scope in lowercase.
 COMMIT_SUBJECT = re.compile(r"^[a-z][a-z0-9-]*: \S.+$")
@@ -88,10 +87,18 @@ EXEMPT_FROM_LANGUAGE_SCAN = {"tools/repo_check.py", "tools/repo_check_selftest.p
 # Files that must never be tracked (solver binaries and licenses, raw data).
 FORBIDDEN_TRACKED = re.compile(r"(^|/)((cplex|gurobi)[^/]*\.(jar|so|dll|dylib)|[^/]*\.lic|cplex_studio[^/]*|access\.ilm)$|^data/raw/|^models/", re.IGNORECASE)
 
-# Manifest schema for results.
-MANIFEST_SCHEMA = "opera-formulations/manifest/v1"
-MANIFEST_REQUIRED = ["schema", "run_id", "campaign", "hypotheses", "config_hash", "git_commit",
-                     "image", "solver", "seeds", "data", "started_at", "finished_at", "artifacts"]
+# Run registry of plan 009 (experiment specification, Section 3.3). Three files
+# under results/: the frozen query registry (queries.jsonl, or queries_vN.jsonl
+# when a new version was created), the append-only runs.jsonl and the
+# append-only truth_events.jsonl. These are the minimum fields checked here.
+QUERY_REQUIRED = ["query_id", "versao", "hash_instancia", "base", "papel_base", "semente_celula",
+                  "representacao", "D", "m", "a", "b", "margem", "K", "classe_inicial"]
+RUN_REQUIRED = ["run_id", "query_id", "hash_consultas", "metodo", "semente", "veredito", "garantia",
+                "commit", "imagem"]
+TRUTH_REQUIRED = ["query_id", "evento", "origem"]
+VERDICTS = {"GO", "NO-GO", "INCONCLUSIVO"}
+GUARANTEES = {"reportado", "prova_conferida", "verificacao_formal", None}
+QUERY_FILE = re.compile(r"^queries(_v\d+)?\.jsonl$")
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -305,11 +312,11 @@ def check_branch(root, rep, expect_results):
     text = load_campaign_md(root, rep)
     if text is None:
         return
-    ids = sorted(set(HYPOTHESIS_ID.findall(section(text, "## Hypotheses and studies"))))
+    ids = sorted(set(m.group(0) for m in HYPOTHESIS_ID.finditer(section(text, "## Hypotheses and studies"))))
     if ids:
         rep.ok("CAMPAIGN.md hypotheses and studies: " + ", ".join(ids))
     else:
-        rep.fail("CAMPAIGN.md names no hypothesis or study identifier (Q1, V1, M1, E1, C1...)")
+        rep.fail("CAMPAIGN.md names no hypothesis identifier (HP, HA1-HA3) nor a plan 009 section")
     # Article section numbers are not stable; only plan sections may be cited.
     for m in re.finditer(r"\bSection\s+\d", text):
         before = text[max(0, m.start() - 12):m.start()].lower()
@@ -337,60 +344,106 @@ def check_branch(root, rep, expect_results):
 # Stage: results (campaign executed, results committed)
 # ---------------------------------------------------------------------------
 
+def read_jsonl(path, required, rep, label):
+    """Lines of a JSON Lines file; reports unparsable lines and missing keys."""
+    rows = []
+    with open(path, "r", encoding="utf-8") as fh:
+        for lineno, line in enumerate(fh, 1):
+            if not line.strip():
+                continue
+            try:
+                row = json.loads(line)
+            except json.JSONDecodeError as exc:
+                rep.fail("%s line %d is not valid JSON: %s" % (label, lineno, exc))
+                continue
+            missing = [k for k in required if k not in row]
+            if missing:
+                rep.fail("%s line %d lacks keys: %s" % (label, lineno, ", ".join(missing)))
+                continue
+            rows.append(row)
+    return rows
+
+
 def check_results(root, rep):
     check_branch(root, rep, expect_results=True)
     results_dir = os.path.join(root, "results")
     if not os.path.isdir(results_dir):
         rep.fail("results/ directory missing")
         return
-    runs = sorted(d for d in os.listdir(results_dir) if os.path.isdir(os.path.join(results_dir, d)))
-    if not runs:
-        rep.fail("results/ has no run directories")
+
+    # Query registries, indexed by the SHA-256 of the file (runs cite it).
+    query_files = sorted(f for f in os.listdir(results_dir) if QUERY_FILE.match(f))
+    if not query_files:
+        rep.fail("results/ has no query registry (queries.jsonl or queries_vN.jsonl)")
         return
+    registries = {}
+    for name in query_files:
+        path = os.path.join(results_dir, name)
+        rows = read_jsonl(path, QUERY_REQUIRED, rep, name)
+        ids = [r["query_id"] for r in rows]
+        if len(ids) != len(set(ids)):
+            rep.fail("%s repeats a query_id" % name)
+        registries[sha256_of(path)] = (name, set(ids))
+        rep.ok("%s: %d queries" % (name, len(rows)))
+
+    # Runs.
+    runs_path = os.path.join(results_dir, "runs.jsonl")
+    truth_path = os.path.join(results_dir, "truth_events.jsonl")
+    for path in (runs_path, truth_path):
+        if not os.path.exists(path):
+            rep.fail("%s missing" % os.path.relpath(path, root))
+    if not os.path.exists(runs_path) or not os.path.exists(truth_path):
+        return
+    runs = read_jsonl(runs_path, RUN_REQUIRED, rep, "runs.jsonl")
+    truth = read_jsonl(truth_path, TRUTH_REQUIRED, rep, "truth_events.jsonl")
+    if not runs:
+        rep.fail("runs.jsonl has no runs")
+    run_ids = [r["run_id"] for r in runs]
+    if len(run_ids) != len(set(run_ids)):
+        rep.fail("runs.jsonl repeats a run_id")
     head_commits = set(git(root, "rev-list", "HEAD").split())
-    for run in runs:
-        mpath = os.path.join(results_dir, run, "manifest.json")
-        if not os.path.exists(mpath):
-            rep.fail("manifest.json missing for run " + run)
-            continue
-        try:
-            manifest = json.loads(read_text(mpath))
-        except json.JSONDecodeError as exc:
-            rep.fail("manifest.json invalid for run %s: %s" % (run, exc))
-            continue
-        missing = [k for k in MANIFEST_REQUIRED if k not in manifest]
-        if missing:
-            rep.fail("manifest for run %s lacks keys: %s" % (run, ", ".join(missing)))
-            continue
-        if manifest.get("schema") != MANIFEST_SCHEMA:
-            rep.fail("manifest schema for run %s is %r" % (run, manifest.get("schema")))
-        if manifest.get("run_id") != run:
-            rep.fail("manifest run_id differs from directory name: " + run)
-        if not HYPOTHESIS_ID.findall(" ".join(manifest.get("hypotheses", []))):
-            rep.fail("manifest for run %s names no hypothesis" % run)
-        commit = manifest.get("git_commit", "")
-        if commit not in head_commits:
-            rep.fail("manifest git_commit %s for run %s is not in this branch history" % (commit[:8], run))
-        image = manifest.get("image", {})
+    bad = 0
+    for r in runs:
+        tag = "run %s" % r["run_id"]
+        reg = registries.get(r["hash_consultas"])
+        if reg is None:
+            rep.fail("%s cites a query registry hash that matches no queries file" % tag)
+            bad += 1
+        elif r["query_id"] not in reg[1]:
+            rep.fail("%s cites query %s, absent from %s" % (tag, r["query_id"], reg[0]))
+            bad += 1
+        if r["veredito"] not in VERDICTS:
+            rep.fail("%s has verdict %r" % (tag, r["veredito"]))
+            bad += 1
+        if r["garantia"] not in GUARANTEES or (r["veredito"] == "NO-GO" and not r["garantia"]):
+            rep.fail("%s has guarantee %r for verdict %s" % (tag, r["garantia"], r["veredito"]))
+            bad += 1
+        if r["commit"] not in head_commits:
+            rep.fail("%s commit %s is not in this branch history" % (tag, str(r["commit"])[:8]))
+            bad += 1
+        image = r["imagem"] if isinstance(r["imagem"], dict) else {}
         if not str(image.get("digest", "")).startswith("sha256:"):
-            rep.fail("manifest for run %s lacks an image digest (sha256:...)" % run)
-        arts = manifest.get("artifacts", {})
-        parts = arts.get("parts", [])
-        if not parts:
-            rep.fail("manifest for run %s lists no artifact parts" % run)
-        for p in parts:
-            ppath = os.path.join(root, p.get("path", ""))
-            if not os.path.isfile(ppath):
-                rep.fail("artifact part missing: " + p.get("path", "?"))
-                continue
-            size = os.path.getsize(ppath)
-            if size > MAX_FILE_BYTES:
-                rep.fail("artifact part above limit: " + p["path"])
-            if size != p.get("bytes"):
-                rep.fail("artifact part size differs from manifest: " + p["path"])
-            if sha256_of(ppath) != p.get("sha256"):
-                rep.fail("artifact part sha256 differs from manifest: " + p["path"])
-        rep.ok("manifest verified for run " + run)
+            rep.fail("%s lacks an image digest (sha256:...)" % tag)
+            bad += 1
+    if runs and not bad:
+        rep.ok("runs.jsonl verified (%d runs)" % len(runs))
+
+    # Correctness gate: no query may be both GO and NO-GO, across runs and truth events.
+    seen = {}
+    for r in runs:
+        if r["veredito"] in ("GO", "NO-GO"):
+            seen.setdefault(r["query_id"], set()).add(r["veredito"])
+    for t in truth:
+        if t["evento"] not in ("GO", "NO-GO"):
+            rep.fail("truth event for %s has event %r" % (t["query_id"], t["evento"]))
+            continue
+        seen.setdefault(t["query_id"], set()).add(t["evento"])
+    conflicts = sorted(q for q, v in seen.items() if len(v) > 1)
+    if conflicts:
+        for q in conflicts:
+            rep.fail("conflict: query %s has both GO and NO-GO" % q)
+    else:
+        rep.ok("no GO against NO-GO conflict (%d queries with a verdict)" % len(seen))
 
     # Results must be committed and pushed.
     dirty = git(root, "status", "--porcelain", "--", "results", "CAMPAIGN.md").strip()

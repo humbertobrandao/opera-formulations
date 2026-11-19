@@ -6,4 +6,4 @@ and returns either a verified witness (GO) or a verifiable certificate that no
 subset does (NO-GO).
 """
 
-__version__ = "0.0.1"
+__version__ = "0.1.0"

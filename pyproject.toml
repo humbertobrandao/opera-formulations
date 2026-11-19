@@ -4,12 +4,11 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "opera-formulations"
-version = "0.0.1"
+version = "0.1.0"
 description = "Exact decision methods for threshold-consensus ensemble selection under asymmetric payoffs"
 readme = "README.md"
 license = {text = "MIT"}
-# 3.10 is kept because the CPLEX 22.1.1 bindings support no newer interpreter.
-requires-python = ">=3.10"
+requires-python = ">=3.11"
 authors = [
   {name = "Humberto Brandão"},
   {name = "Assucena Lopes"},

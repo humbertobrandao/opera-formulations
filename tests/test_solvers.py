@@ -1,7 +1,7 @@
 """Each available back end returns the enumerated optimum of small knapsacks.
 
-Gurobi and CPLEX tests are skipped when their modules are absent; in the image
-builds they run with the size-limited licenses, which these sizes respect.
+Gurobi tests are skipped when gurobipy is absent; in the gurobi image build
+they run with the size-limited license, which these sizes respect.
 """
 
 import numpy as np

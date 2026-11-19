@@ -3,9 +3,9 @@
 The smoke test solves the same 0-1 knapsack with every back end and checks the
 answer in integer arithmetic: the solution must be feasible and its value must
 match the reference. For the small instance the reference is the optimum by
-enumeration; for the large one (more variables than the size-limited licenses
-of Gurobi and CPLEX allow) it is the value found by HiGHS, so the large test
-also shows whether the full licenses are active.
+enumeration; for the large one (more variables than the size-limited Gurobi
+license allows) it is the value found by HiGHS, so the large test also
+shows whether the full Gurobi license is active.
 
 Every back end runs with one thread and a zero optimality gap, as every timed
 experiment of the project does.
@@ -20,7 +20,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
-BACKENDS = ("highs", "gurobi", "cplex")
+BACKENDS = ("highs", "gurobi")
 
 
 @dataclass
@@ -83,11 +83,6 @@ def available() -> dict[str, str | None]:
         found["gurobi"] = ".".join(str(p) for p in gurobipy.gurobi.version())
     except ImportError:
         found["gurobi"] = None
-    try:
-        import cplex
-        found["cplex"] = cplex.Cplex().get_version()
-    except ImportError:
-        found["cplex"] = None
     return found
 
 
@@ -158,34 +153,7 @@ def _solve_gurobi(kp: Knapsack) -> tuple[str, list[float] | None]:
     return "optimal", list(x.X)
 
 
-def _solve_cplex(kp: Knapsack) -> tuple[str, list[float] | None]:
-    import cplex
-
-    c = cplex.Cplex()
-    # Errors are silenced too: they are caught below and reported on one line.
-    for stream in (c.set_log_stream, c.set_results_stream, c.set_warning_stream, c.set_error_stream):
-        stream(None)
-    c.parameters.threads.set(1)
-    c.parameters.mip.tolerances.mipgap.set(0.0)
-    c.parameters.mip.tolerances.absmipgap.set(0.0)
-    c.objective.set_sense(c.objective.sense.maximize)
-    try:
-        c.variables.add(obj=[float(v) for v in kp.values], lb=[0.0] * kp.n,
-                        ub=[1.0] * kp.n, types="B" * kp.n)
-        c.linear_constraints.add(
-            lin_expr=[cplex.SparsePair(ind=list(range(kp.n)), val=[float(w) for w in kp.weights])],
-            senses="L", rhs=[float(kp.capacity)])
-        c.solve()
-    except cplex.exceptions.CplexError as exc:
-        # The community edition refuses models above its size limit here.
-        return f"cplex error: {exc}", None
-    sol = c.solution
-    if sol.get_status() not in (sol.status.MIP_optimal, sol.status.optimal_tolerance):
-        return f"cplex status {sol.get_status_string()}", None
-    return "optimal", sol.get_values()
-
-
-_SOLVERS = {"highs": _solve_highs, "gurobi": _solve_gurobi, "cplex": _solve_cplex}
+_SOLVERS = {"highs": _solve_highs, "gurobi": _solve_gurobi}
 
 
 def solve(backend: str, kp: Knapsack) -> SolveResult:

@@ -34,7 +34,7 @@ Builds the B, P and R instances and measures the counting-region bounds.
 
 ## Hypotheses and studies
 
-Q1, Q2 and M4 on the binary panel.
+HP and HA1 on the development bases.
 
 ## How to run
 
@@ -94,30 +94,23 @@ def expect(results, label, code, stdout, should_pass, must_contain=None):
         print(stdout)
 
 
-def add_results(root, run_id="run0001", good=True):
-    part_rel = "results/%s/artifacts.tar.zst.part000" % run_id
-    write(root, part_rel, "fake compressed payload\n")
-    part_path = os.path.join(root, part_rel)
-    digest = hashlib.sha256(open(part_path, "rb").read()).hexdigest()
+def add_results(root, run_id="run0001", good=True, conflict=False):
+    """Write a minimal plan 009 registry: queries, runs and truth events."""
+    queries = [
+        {"query_id": "q%d" % k, "versao": 1, "hash_instancia": "a" * 64, "base": "german",
+         "papel_base": "desenvolvimento", "semente_celula": 0, "representacao": "P", "D": 1000, "m": 20,
+         "a": 5, "b": 1, "margem": "1/100", "K": 100 + k, "classe_inicial": "aberta"} for k in range(2)]
+    write(root, "results/queries.jsonl", "".join(json.dumps(q) + "\n" for q in queries))
+    qhash = hashlib.sha256(open(os.path.join(root, "results/queries.jsonl"), "rb").read()).hexdigest()
     commit = git(root, "rev-parse", "HEAD").strip()
-    manifest = {
-        "schema": "opera-formulations/manifest/v1",
-        "run_id": run_id,
-        "campaign": "campaign-a",
-        "hypotheses": ["Q1", "M4"],
-        "config_hash": "0" * 64,
-        "git_commit": commit,
-        "image": {"name": "opera-formulations:highs", "digest": "sha256:" + "a" * 64},
-        "solver": {"name": "highs", "version": "1.12.0"},
-        "seeds": [1],
-        "data": [{"name": "german", "sha256": "b" * 64}],
-        "started_at": "2026-11-11T10:00:00-03:00",
-        "finished_at": "2026-11-11T10:02:00-03:00",
-        "artifacts": {"archive_sha256": digest, "parts": [
-            {"path": part_rel, "bytes": os.path.getsize(part_path), "sha256": digest if good else "c" * 64}
-        ]},
-    }
-    write(root, "results/%s/manifest.json" % run_id, json.dumps(manifest, indent=2))
+    runs_path = os.path.join(root, "results/runs.jsonl")
+    previous = open(runs_path).read() if os.path.exists(runs_path) else ""
+    run = {"run_id": run_id, "query_id": "q0", "hash_consultas": qhash if good else "c" * 64,
+           "metodo": "D-sub", "semente": 0, "veredito": "NO-GO", "garantia": "prova_conferida",
+           "commit": commit, "imagem": {"name": "opera-formulations:highs", "digest": "sha256:" + "b" * 64}}
+    write(root, "results/runs.jsonl", previous + json.dumps(run) + "\n")
+    truth = [{"query_id": "q0", "evento": "GO" if conflict else "NO-GO", "origem": run_id}]
+    write(root, "results/truth_events.jsonl", "".join(json.dumps(t) + "\n" for t in truth))
 
 
 def main():
@@ -204,15 +197,15 @@ def main():
         expect(results, "valid CAMPAIGN.md passes stage branch", code, out, True)
 
         # 10. Article section reference fails; plan section reference passes.
-        write(root, "CAMPAIGN.md", CAMPAIGN_MD.replace("binary panel.", "binary panel, see Section 4.2 of the article."))
+        write(root, "CAMPAIGN.md", CAMPAIGN_MD.replace("development bases.", "development bases, see Section 4.2 of the article."))
         code, out = run_checker(root, "branch")
         expect(results, "article section reference fails", code, out, False, "article section number")
-        write(root, "CAMPAIGN.md", CAMPAIGN_MD.replace("binary panel.", "binary panel, as in plan 005 Section 8.1."))
+        write(root, "CAMPAIGN.md", CAMPAIGN_MD.replace("development bases.", "development bases, as in plan 009 Section 10.2."))
         code, out = run_checker(root, "branch")
         expect(results, "plan section reference passes", code, out, True)
 
         # 11. No hypothesis identifier fails.
-        write(root, "CAMPAIGN.md", CAMPAIGN_MD.replace("Q1, Q2 and M4 on the binary panel.", "Several questions."))
+        write(root, "CAMPAIGN.md", CAMPAIGN_MD.replace("HP and HA1 on the development bases.", "Several questions."))
         code, out = run_checker(root, "branch")
         expect(results, "no hypothesis identifier fails", code, out, False, "names no hypothesis")
 
@@ -240,18 +233,28 @@ def main():
         git(root, "remote", "add", "origin", remote)
         git(root, "push", "-q", "-u", "origin", "campaign-a")
         code, out = run_checker(root, "results")
-        expect(results, "complete results branch passes", code, out, True, "manifest verified")
+        expect(results, "complete results branch passes", code, out, True, "runs.jsonl verified")
 
-        # 15. Corrupted artifact hash fails.
-        add_results(root, good=False)
+        # 15. A run citing a query registry that does not exist fails.
+        add_results(root, run_id="run0002", good=False)
         git(root, "add", "-A")
-        git(root, "commit", "-q", "-m", "campaign-a: corrupt manifest on purpose")
+        git(root, "commit", "-q", "-m", "campaign-a: cite a missing registry on purpose")
         git(root, "push", "-q")
         code, out = run_checker(root, "results")
-        expect(results, "artifact hash mismatch fails", code, out, False, "sha256 differs")
+        expect(results, "run with unknown registry hash fails", code, out, False, "matches no queries file")
 
-        # 16. Uncommitted results fail.
-        add_results(root, good=True)
+        # 16. A query with both GO and NO-GO fails (correctness gate).
+        root2 = make_repo(tmp, "conflict")
+        git(root2, "checkout", "-q", "-b", "campaign-b")
+        write(root2, "CAMPAIGN.md", CAMPAIGN_MD.replace("Pending: campaign not executed yet.", " ".join(["word"] * 60)))
+        add_results(root2, conflict=True)
+        git(root2, "add", "-A")
+        git(root2, "commit", "-q", "-m", "campaign-b: add conflicting results on purpose")
+        code, out = run_checker(root2, "results")
+        expect(results, "GO against NO-GO conflict fails", code, out, False, "conflict: query q0")
+
+        # 17. Uncommitted results fail.
+        add_results(root, run_id="run0003", good=True)
         code, out = run_checker(root, "results")
         expect(results, "uncommitted results fail", code, out, False, "uncommitted changes")
     finally:

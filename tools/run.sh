@@ -6,8 +6,11 @@
 #   tools/run.sh env
 #   tools/run.sh smoke --size both
 #   IMAGE=opera-formulations:gurobi tools/run.sh smoke --size both
-#   IMAGE=opera-formulations:cplex  tools/run.sh smoke --size both
-#   PINNED_CORES=0-11 tools/run.sh ...   (timing runs: performance cores only)
+#
+# Timed runs (plan 009, Section 9.5): at most six at a time, each pinned to the
+# two logical CPUs of one physical performance core, with the same memory cap:
+#   PINNED_CORES=0,1 tools/run.sh ...      (core pairs come from `lscpu -e`)
+#   MEMORY_LIMIT=8g is the default cap of every container (swap disabled).
 #
 # Every experiment runs detached from the terminal, so the SSH session or the
 # laptop can be closed; the log stays in results/logs/:
@@ -16,6 +19,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 IMAGE="${IMAGE:-opera-formulations:highs}"
+MEMORY_LIMIT="${MEMORY_LIMIT:-8g}"
 GIT_COMMIT="$(git rev-parse HEAD)"
 # Dirty means a tracked file was modified. Untracked files are ignored: during a
 # campaign the results written so far are untracked until they are committed.
@@ -42,9 +46,10 @@ if [[ "$IMAGE" == *gurobi* ]]; then
 fi
 mkdir -p data results results/logs
 exec docker run --rm --user "$RUN_AS" "${TTY[@]}" "${CPUSET[@]}" "${LICENSE_MOUNT[@]}" \
+  --memory "$MEMORY_LIMIT" --memory-swap "$MEMORY_LIMIT" \
   -e GIT_COMMIT="$GIT_COMMIT" -e GIT_DIRTY="$GIT_DIRTY" -e IMAGE_NAME="$IMAGE" -e IMAGE_ID="$IMAGE_ID" \
-  -e HOST_NAME="$(hostname)" -e PINNED_CORES="${PINNED_CORES:-}" -e HOME=/tmp \
-  -e OMP_NUM_THREADS=1 -e OPENBLAS_NUM_THREADS=1 -e MKL_NUM_THREADS=1 \
+  -e HOST_NAME="$(hostname)" -e PINNED_CORES="${PINNED_CORES:-}" -e MEMORY_LIMIT="$MEMORY_LIMIT" -e HOME=/tmp \
+  -e OMP_NUM_THREADS=1 -e OPENBLAS_NUM_THREADS=1 -e MKL_NUM_THREADS=1 -e NUMBA_NUM_THREADS=1 \
   --ulimit nofile=65536:65536 \
   -v "$PWD/data:/work/data" -v "$PWD/results:/work/results" \
   -w /work "$IMAGE" python -m opf "$@"
