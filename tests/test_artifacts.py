@@ -145,3 +145,11 @@ def test_reference_command_and_canonical_file(tmp_path):
     assert inst.returncode == 0, inst.stdout + inst.stderr
     assert "read back identical" in inst.stdout and "hash_instancia=" in inst.stdout
     assert target.exists()
+
+
+def test_primal_command(tmp_path):
+    make_archive(str(tmp_path))
+    out = subprocess.run([sys.executable, "-m", "opf", "primal", "--root", str(tmp_path), "--dataset", "toy",
+                          "--rep", "P", "--D", "100", "--budget", "40"], capture_output=True, text=True)
+    assert out.returncode == 0, out.stdout + out.stderr
+    assert "L0=" in out.stdout and "evaluations=" in out.stdout and "the target" in out.stdout
