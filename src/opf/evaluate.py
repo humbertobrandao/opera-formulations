@@ -16,6 +16,7 @@ All sums are in int64; no verdict depends on floating point.
 
 from __future__ import annotations
 
+import time
 from dataclasses import dataclass
 
 import numpy as np
@@ -73,6 +74,9 @@ def selections(m: int, start: int, stop: int) -> np.ndarray:
 
 def batch_values(prof: Profiles, X: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     """F and a best threshold for every row of X, vectorized over the rows."""
+    if prof.N == 0:
+        # No profile left: every rule has utility 0, and flagging nobody attains it.
+        return np.zeros(X.shape[0], dtype=np.int64), np.full(X.shape[0], prof.Q + 1, dtype=np.int64)
     S = prof.A @ X.T                                   # (N, batch)
     order = np.argsort(-S, axis=0, kind="stable")
     S_sorted = np.take_along_axis(S, order, axis=0)
@@ -90,24 +94,38 @@ def batch_values(prof: Profiles, X: np.ndarray) -> tuple[np.ndarray, np.ndarray]
 
 @dataclass(frozen=True)
 class Enumeration:
-    """Result of evaluating every selection."""
+    """Result of evaluating every selection. When the time limit stops the
+    enumeration first, completed is False and optimum is None: an unfinished
+    enumeration never yields a truth value."""
 
-    optimum: Rule
+    optimum: Rule | None
     selections: int
     values: np.ndarray | None = None   # F of selection k at position k, when requested
+    completed: bool = True
+    seconds: float = 0.0
 
 
-def enumerate_all(prof: Profiles, keep_values: bool = False, max_m: int = 25) -> Enumeration:
+# Default limit of an attempted enumeration (experiment specification, Section 2.2).
+ENUMERATION_TIME_LIMIT = 24 * 3600.0
+
+
+def enumerate_all(prof: Profiles, keep_values: bool = False, max_m: int = 25,
+                  time_limit: float | None = None) -> Enumeration:
     """Exact optimum U* by evaluating all 2^m selections in vectorized batches.
-    Ties keep the selection with the smallest integer code."""
+    Ties keep the selection with the smallest integer code. With a time limit,
+    the enumeration stops between batches once the limit is passed."""
     m = prof.m
     if m > max_m:
         raise ValueError(f"enumeration is limited to m <= {max_m}; got m = {m}")
+    start_clock = time.perf_counter()
     total = 1 << m
     batch = max(1, min(total, BATCH_CELLS // max(1, prof.N)))
     values_all = np.empty(total, dtype=np.int64) if keep_values else None
     best_value, best_code, best_t = -1, 0, prof.Q + 1
+    done = 0
     for start in range(0, total, batch):
+        if time_limit is not None and time.perf_counter() - start_clock > time_limit:
+            return Enumeration(None, done, None, completed=False, seconds=time.perf_counter() - start_clock)
         stop = min(total, start + batch)
         X = selections(m, start, stop)
         vals, ts = batch_values(prof, X)
@@ -116,8 +134,10 @@ def enumerate_all(prof: Profiles, keep_values: bool = False, max_m: int = 25) ->
         i = int(np.argmax(vals))
         if vals[i] > best_value:
             best_value, best_code, best_t = int(vals[i]), start + i, int(ts[i])
+        done = stop
     x = tuple(int(b) for b in selections(m, best_code, best_code + 1)[0])
-    return Enumeration(Rule(x, best_t, best_value), total, values_all)
+    return Enumeration(Rule(x, best_t, best_value), total, values_all, completed=True,
+                       seconds=time.perf_counter() - start_clock)
 
 
 def enumerate_naive(prof: Profiles) -> Enumeration:
