@@ -220,17 +220,36 @@ def profiles_from_weights(A: np.ndarray, w: np.ndarray) -> Profiles:
     return aggregate(rows, y, Payoffs(1, 1))
 
 
+class IntegerBoundError(OverflowError):
+    """An instance whose sums could reach 2**62. It is refused, never computed
+    approximately; the run registry records the failure code below."""
+
+    code = "estouro_inteiro"
+
+
+def int_bounds(prof: Profiles) -> dict:
+    """Upper bounds of the largest sums and products the methods compute.
+
+    score          largest A_g x:                    m * max A
+    weight         largest |w_g|:                    max(a, b) * n
+    free bound     H_free and every flow value:      a * n
+    pair score     largest |d . x| of a contrast:    m * max A
+    branching      sigma_j summed over all pairs:    N+ * N- * max A
+    """
+    if prof.N == 0:
+        return {}
+    top = int(prof.A.max()) if prof.A.size else 0
+    n, a, b = prof.n_cases, prof.payoffs.a, prof.payoffs.b
+    n_pos, n_neg = int((prof.w > 0).sum()), int((prof.w < 0).sum())
+    return {"score": prof.m * top, "weight": max(a, b) * n, "free bound": a * n,
+            "pair score": prof.m * top, "branching": n_pos * n_neg * top}
+
+
 def check_int_bounds(prof: Profiles) -> None:
     """Refuse instances whose largest sums could overflow int64 in the methods."""
-    if prof.N == 0:
-        return
-    largest_score = int(prof.A.max()) * prof.m
-    total_weight = int(np.abs(prof.w).sum())
-    pair_score = prof.N * prof.N * int(np.abs(prof.w).max()) * max(1, int(prof.A.max()))
-    for name, value in (("score", largest_score), ("total weight", total_weight),
-                        ("branching score", pair_score)):
+    for name, value in int_bounds(prof).items():
         if value >= INT_LIMIT:
-            raise OverflowError(f"{name} bound {value} reaches 2**62; use arbitrary precision")
+            raise IntegerBoundError(f"{name} bound {value} reaches 2**62; instance refused ({IntegerBoundError.code})")
 
 
 # ---------------------------------------------------------------------------
@@ -269,4 +288,9 @@ def target_from_margin(v_ref: int, n_cases: int, payoffs: Payoffs, margin: Fract
     if margin < 0:
         raise ValueError("margin must be nonnegative")
     scale = n_cases * (payoffs.a + payoffs.b)
-    return int(v_ref) + (margin.numerator * scale) // margin.denominator
+    if abs(margin.numerator * scale) >= INT_LIMIT or abs(int(v_ref)) >= INT_LIMIT:
+        raise IntegerBoundError(f"target computation reaches 2**62 ({IntegerBoundError.code})")
+    K = int(v_ref) + (margin.numerator * scale) // margin.denominator
+    if abs(K) >= INT_LIMIT:
+        raise IntegerBoundError(f"target {K} reaches 2**62 ({IntegerBoundError.code})")
+    return K
