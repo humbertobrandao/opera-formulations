@@ -8,11 +8,16 @@
     python -m opf check-matrices --root DIR [--dataset german] [--seed 0]
                                            rebuild B, P and R of every archived audit run from
                                            its register and compare element by element
+    python -m opf check-reference --root DIR [--dataset german] [--seed 0]
+                                           test 19: the record reference plus U0 equals the
+                                           kappa_ind archived with every audit run
     python -m opf instance --root DIR --dataset german [--seed 0] [--rep P] [--D 1000]
-                           [--rho 5] [--expensive FN] [--enumerate]
-                                           build one instance, print its size, trivial bounds,
-                                           record reference and audit targets; optionally the
-                                           exact optimum by enumeration (m <= 25)
+                           [--rho 5] [--expensive FN] [--write-canonical FILE]
+                           [--enumerate [--time-limit 86400]]
+                                           build one instance, print its size, hashes, trivial
+                                           bounds, record reference and utility targets;
+                                           optionally write the canonical instance file and
+                                           attempt the exact optimum by enumeration (m <= 25)
 
 Exit code 0 means success; 1 means a check failed or a requested back end is missing.
 """
@@ -110,38 +115,67 @@ def cmd_check_matrices(args) -> int:
     return 0 if ok else 1
 
 
+def cmd_check_reference(args) -> int:
+    from .artifacts import check_reference
+    tag = "check-reference"
+    say(tag, f"root={args.root} dataset={args.dataset or 'all'} seed={args.seed if args.seed is not None else 'all'}")
+    rep = check_reference(args.root, args.dataset, args.seed, progress=lambda msg: say(tag, msg))
+    for line in rep.failures:
+        say(tag, f"FAIL {line}")
+    ok = rep.runs > 0 and rep.different == 0 and not rep.failures
+    say(tag, f"{'PASS' if ok else 'FAIL'}: {rep.runs} run(s), {rep.different} different")
+    return 0 if ok else 1
+
+
 MARGINS = (Fraction(0), Fraction(1, 100), Fraction(5, 100))
 
 
 def cmd_instance(args) -> int:
+    from . import canonical
     from .artifacts import find_register, load_register
     from .evaluate import enumerate_all, reference_h0
-    from .instance import Payoffs, build_instance, target_from_margin
+    from .instance import IntegerBoundError, Payoffs, build_instance, target_from_margin
     tag = f"instance {args.dataset} s{args.seed} {args.rep} D={args.D} rho={args.rho} {args.expensive}"
     reg = load_register(find_register(args.root, args.dataset, args.seed))
+    say(tag, f"register {reg.run_id}: register.npz sha256={reg.sha256}")
     payoffs = Payoffs.from_ratio(args.rho, args.expensive)
-    inst = build_instance(reg.prob, reg.y, args.rep, args.D, payoffs, reg.model_ids)
+    try:
+        inst = build_instance(reg.prob, reg.y, args.rep, args.D, payoffs, reg.model_ids)
+    except IntegerBoundError as exc:
+        say(tag, f"FAIL {IntegerBoundError.code}: {exc}")
+        return 1
     prof = inst.profiles
-    say(tag, f"register {reg.run_id}: n={prof.n_cases} positives={prof.n_cases_pos} m={prof.m}")
-    say(tag, f"payoffs a={payoffs.a} b={payoffs.b}; profiles N={prof.N} "
-             f"(N+={prof.positive.size}, N-={prof.negative.size}, zero-weight rows dropped={prof.zero_weight_rows})")
+    say(tag, f"n={prof.n_cases} positives={prof.n_cases_pos} m={prof.m}; payoffs a={payoffs.a} b={payoffs.b}")
+    say(tag, f"profiles N={prof.N} (N+={prof.positive.size}, N-={prof.negative.size}, "
+             f"zero-weight rows dropped={prof.zero_weight_rows})")
+    say(tag, f"hash_instancia={canonical.instance_hash(prof)}")
+    if args.write_canonical:
+        h = canonical.write(prof, args.write_canonical)
+        back, h_read = canonical.read(args.write_canonical)
+        same = h == h_read == canonical.instance_hash(back)
+        say(tag, f"canonical file written to {args.write_canonical}; read back {'identical' if same else 'DIFFERENT'}")
+        if not same:
+            return 1
     levels = [int(np.unique(prof.A[:, j]).size) for j in range(prof.m)]
     say(tag, f"distinct values per column among profiles: min={min(levels)} max={max(levels)}; "
              f"largest score Q={prof.Q}")
     say(tag, f"pair matrix N+ x N- = {prof.positive.size * prof.negative.size} "
-             f"({8 * prof.positive.size * prof.negative.size / 1e6:.1f} MB in int64)")
+             f"({4 * prof.positive.size * prof.negative.size / 1e6:.1f} MB per matrix in int32)")
     v_h0 = reference_h0(inst.P_profiles)
-    say(tag, f"H_free={prof.h_free} H_obs={prof.h_obs} V_h0={v_h0} (computed on P with D={args.D})")
+    say(tag, f"H_free={prof.h_free} V_h0={v_h0} (computed on P with D={args.D}); "
+             f"U0=-a*n+={-payoffs.a * prof.n_cases_pos}")
     for eps in MARGINS:
         K = target_from_margin(v_h0, prof.n_cases, payoffs, eps)
         say(tag, f"target h0 margin {eps}: K={K} (GO iff some rule reaches {K + 1})")
     if args.enumerate:
-        t0 = time.perf_counter()
-        res = enumerate_all(prof)
-        secs = time.perf_counter() - t0
-        sel = [j for j, b in enumerate(res.optimum.x) if b]
-        say(tag, f"enumeration: U*={res.optimum.value} t*={res.optimum.t} selection={sel} "
-                 f"({res.selections} selections, {secs:.1f} s)")
+        res = enumerate_all(prof, time_limit=args.time_limit)
+        if not res.completed:
+            say(tag, f"enumeration stopped by the time limit after {res.selections} of {1 << prof.m} "
+                     f"selections ({res.seconds:.1f} s); no truth value")
+        else:
+            sel = [j for j, b in enumerate(res.optimum.x) if b]
+            say(tag, f"enumeration: U*={res.optimum.value} t*={res.optimum.t} selection={sel} "
+                     f"({res.selections} selections, {res.seconds:.1f} s)")
     return 0
 
 
@@ -157,6 +191,10 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--root", required=True, help="results directory copied from the audit repository")
     p.add_argument("--dataset", default=None)
     p.add_argument("--seed", type=int, default=None)
+    p = sub.add_parser("check-reference", help="test 19: record reference against archived kappa_ind")
+    p.add_argument("--root", required=True)
+    p.add_argument("--dataset", default=None)
+    p.add_argument("--seed", type=int, default=None)
     p = sub.add_parser("instance", help="build one instance and print its summary")
     p.add_argument("--root", required=True)
     p.add_argument("--dataset", required=True)
@@ -165,10 +203,12 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--D", type=int, default=1000)
     p.add_argument("--rho", type=int, default=5)
     p.add_argument("--expensive", choices=["FN", "FP"], default="FN")
-    p.add_argument("--enumerate", action="store_true", help="exact optimum by enumeration (m <= 25)")
+    p.add_argument("--write-canonical", default=None, help="write the canonical instance file here")
+    p.add_argument("--enumerate", action="store_true", help="attempt the exact optimum by enumeration (m <= 25)")
+    p.add_argument("--time-limit", type=float, default=86400.0, help="enumeration time limit in seconds")
     args = parser.parse_args(argv)
     return {"env": cmd_env, "smoke": cmd_smoke, "check-matrices": cmd_check_matrices,
-            "instance": cmd_instance}[args.command](args)
+            "check-reference": cmd_check_reference, "instance": cmd_instance}[args.command](args)
 
 
 if __name__ == "__main__":

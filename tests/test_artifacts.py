@@ -1,9 +1,11 @@
-"""Reading archived runs and rebuilding their matrices (test 10, on a synthetic archive).
+"""Reading archived runs: rebuilt matrices (test 18) and the record reference (test 19),
+on a synthetic archive.
 
-The real check runs on the archived German register with
-`tools/run.sh check-matrices --root data/raw/... --dataset german --seed 0`.
+The real checks run on the archived registers with
+`tools/run.sh check-matrices --root data/raw/...` and `tools/run.sh check-reference --root ...`.
 """
 
+import hashlib
 import io
 import json
 import os
@@ -14,7 +16,7 @@ import tarfile
 import numpy as np
 import zstandard
 
-from opf.artifacts import check_matrices, find_register, load_register
+from opf.artifacts import check_matrices, check_reference, find_register, load_register, read_member
 from opf.instance import Payoffs, quantize, score_matrix
 
 
@@ -39,7 +41,19 @@ def write_run(root, run_id, config, members, part_size=200):
     return run_dir
 
 
-def make_archive(root, corrupt=False):
+def kappa_ind_brute(P, y, pay):
+    """Archived convention: best of the constants and of every single column cut,
+    case by case, on the absolute scale U = U0 + sum of increments, U0 = -a * n_pos."""
+    delta = np.where(y == 1, pay.a, -pay.b)
+    u0 = -pay.a * int(y.sum())
+    best = max(u0, u0 + int(delta.sum()))
+    for j in range(P.shape[1]):
+        for t in range(int(P[:, j].max()) + 2):
+            best = max(best, u0 + int(delta[P[:, j] >= t].sum()))
+    return best
+
+
+def make_archive(root, corrupt=False, wrong_kappa=False):
     rng = np.random.default_rng(3)
     prob = rng.random((30, 4))
     y = (rng.random(30) < 0.4).astype(np.int64)
@@ -55,9 +69,12 @@ def make_archive(root, corrupt=False):
                 if corrupt and k == 3:
                     A = A.copy()
                     A[0, 0] += 1
-                write_run(root, f"aud{k}", {"dataset": "toy", "seed": 0, "representation": rep, "D": D,
-                                            "rho": rho, "expensive": "FN", "register_run_id": "reg0"},
-                          {"matrices.npz": {"A_audit": A, "P_audit": quantize(prob, D), "y_audit": y}})
+                run_dir = write_run(root, f"aud{k}", {"dataset": "toy", "seed": 0, "representation": rep, "D": D,
+                                                      "rho": rho, "expensive": "FN", "register_run_id": "reg0"},
+                                    {"matrices.npz": {"A_audit": A, "P_audit": quantize(prob, D), "y_audit": y}})
+                kappa = kappa_ind_brute(quantize(prob, D), y, pay) + (1 if wrong_kappa and k == 5 else 0)
+                with open(os.path.join(run_dir, "summary.json"), "w") as fh:
+                    json.dump({"kappa_ind": kappa}, fh)
                 k += 1
     return prob, y
 
@@ -67,6 +84,8 @@ def test_register_is_read_from_split_parts(tmp_path):
     reg = load_register(find_register(str(tmp_path), "toy", 0))
     assert np.array_equal(reg.prob, prob) and np.array_equal(reg.y, y)
     assert reg.model_ids == ("M1", "M2", "M3", "M4")
+    raw = read_member(find_register(str(tmp_path), "toy", 0), "register.npz")
+    assert reg.sha256 == hashlib.sha256(raw).hexdigest()
 
 
 def test_rebuilt_matrices_match_the_archive(tmp_path):
@@ -96,3 +115,33 @@ def test_command_line_exit_codes(tmp_path):
                           capture_output=True, text=True)
     assert inst.returncode == 0, inst.stdout + inst.stderr
     assert "enumeration: U*=" in inst.stdout and "target h0 margin 1/100" in inst.stdout
+
+
+def test_record_reference_matches_archived_kappa(tmp_path):
+    make_archive(str(tmp_path))
+    rep = check_reference(str(tmp_path), "toy", 0)
+    assert rep.runs == 12 and rep.different == 0 and not rep.failures
+
+
+def test_a_wrong_archived_kappa_is_reported(tmp_path):
+    make_archive(str(tmp_path), wrong_kappa=True)
+    rep = check_reference(str(tmp_path))
+    assert rep.different == 1 and len(rep.failures) == 1
+
+
+def test_reference_command_and_canonical_file(tmp_path):
+    good, bad = tmp_path / "good", tmp_path / "bad"
+    make_archive(str(good))
+    make_archive(str(bad), wrong_kappa=True)
+    run = lambda root: subprocess.run([sys.executable, "-m", "opf", "check-reference", "--root", str(root)],
+                                      capture_output=True, text=True)
+    out = run(good)
+    assert out.returncode == 0 and "PASS: 12 run(s)" in out.stdout, out.stdout + out.stderr
+    assert run(bad).returncode == 1
+    target = tmp_path / "toy-P.bin"
+    inst = subprocess.run([sys.executable, "-m", "opf", "instance", "--root", str(good), "--dataset", "toy",
+                           "--rep", "P", "--D", "100", "--write-canonical", str(target)],
+                          capture_output=True, text=True)
+    assert inst.returncode == 0, inst.stdout + inst.stderr
+    assert "read back identical" in inst.stdout and "hash_instancia=" in inst.stdout
+    assert target.exists()

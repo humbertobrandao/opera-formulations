@@ -14,6 +14,7 @@ them element by element with the archived matrices.
 from __future__ import annotations
 
 import glob
+import hashlib
 import io
 import json
 import os
@@ -23,7 +24,7 @@ from dataclasses import dataclass, field
 import numpy as np
 import zstandard
 
-from .instance import Payoffs, quantize, score_matrix
+from .instance import Payoffs, aggregate, quantize, score_matrix
 
 
 class _Concat(io.RawIOBase):
@@ -100,18 +101,27 @@ class Register:
     y: np.ndarray
     model_ids: tuple
     audit_index: np.ndarray
+    sha256: str = ""          # SHA-256 of register.npz as archived (Section 1.1)
     meta: dict = field(default_factory=dict)
 
 
 def load_register(run_dir: str) -> Register:
-    z = load_npz(run_dir, "register.npz")
+    raw = read_member(run_dir, "register.npz")
+    with np.load(io.BytesIO(raw), allow_pickle=False) as npz:
+        z = {}
+        for key in npz.files:
+            try:
+                z[key] = npz[key]
+            except ValueError:
+                continue
     return Register(run_id=os.path.basename(os.path.normpath(run_dir)),
                     dataset=str(z["dataset"]) if "dataset" in z else "",
                     seed=int(z["seed"]) if "seed" in z else -1,
                     prob=np.asarray(z["prob_audit"], dtype=np.float64),
                     y=np.asarray(z["y_audit"], dtype=np.int64),
                     model_ids=tuple(str(s) for s in z.get("model_ids", ())),
-                    audit_index=np.asarray(z.get("audit_index", ()), dtype=np.int64))
+                    audit_index=np.asarray(z.get("audit_index", ()), dtype=np.int64),
+                    sha256=hashlib.sha256(raw).hexdigest())
 
 
 def _config(manifest: dict) -> dict:
@@ -183,4 +193,50 @@ def check_matrices(results_root: str, dataset: str | None = None, seed: int | No
         if progress:
             progress(f"{os.path.basename(run_dir)} {rep} D={D} rho={cfg['rho']} {cfg['expensive']}: "
                      f"{'ok' if diff == 0 else str(diff) + ' different'}")
+    return report
+
+
+@dataclass
+class ReferenceCheck:
+    runs: int = 0
+    different: int = 0
+    failures: list = field(default_factory=list)
+
+
+def check_reference(results_root: str, dataset: str | None = None, seed: int | None = None,
+                    progress=None) -> ReferenceCheck:
+    """Test 19: V_h0 + U0 equals the kappa_ind archived in summary.json of every audit run.
+
+    V_h0 is the record reference of opf.evaluate.reference_h0, computed on P with
+    the D of the run; U0 = -a * n_pos is the utility of flagging nobody in the
+    cost scenario of the archived runs.
+    """
+    from .evaluate import reference_h0
+    report = ReferenceCheck()
+    registers = {}
+    for run_dir, cfg in audit_runs(results_root, dataset, seed):
+        name = os.path.basename(run_dir)
+        summary_path = os.path.join(run_dir, "summary.json")
+        if not os.path.exists(summary_path):
+            report.failures.append(f"{name}: summary.json missing")
+            continue
+        with open(summary_path, encoding="utf-8") as fh:
+            archived = int(json.load(fh)["kappa_ind"])
+        reg_id = str(cfg["register_run_id"])
+        if reg_id not in registers:
+            registers[reg_id] = load_register(os.path.join(results_root, reg_id))
+        reg = registers[reg_id]
+        D = int(cfg["D"])
+        payoffs = Payoffs.from_ratio(int(cfg["rho"]), str(cfg["expensive"]))
+        v_h0 = reference_h0(aggregate(quantize(reg.prob, D), reg.y, payoffs))
+        u0 = -payoffs.a * int(reg.y.sum())
+        report.runs += 1
+        ok = v_h0 + u0 == archived
+        if not ok:
+            report.different += 1
+            report.failures.append(f"{name} D={D} rho={cfg['rho']} {cfg['expensive']}: "
+                                   f"V_h0 + U0 = {v_h0 + u0}, archived kappa_ind = {archived}")
+        if progress:
+            progress(f"{name} {cfg['representation']} D={D} rho={cfg['rho']} {cfg['expensive']}: "
+                     f"V_h0={v_h0} U0={u0} kappa_ind={archived} {'ok' if ok else 'DIFFERENT'}")
     return report
