@@ -18,6 +18,11 @@
                                            bounds, record reference and utility targets;
                                            optionally write the canonical instance file and
                                            attempt the exact optimum by enumeration (m <= 25)
+    python -m opf primal --root DIR --dataset german [--seed 0] [--rep P] [--D 1000] [--rho 5]
+                         [--expensive FN] [--budget N] [--w2-seed 0] [--margin 1/100]
+                                           W1 and W2 on one instance: witness, its value L0, the
+                                           evaluations used and their rate (used to calibrate the
+                                           W2 budget), and whether L0 already beats the target
 
 Exit code 0 means success; 1 means a check failed or a requested back end is missing.
 """
@@ -179,6 +184,29 @@ def cmd_instance(args) -> int:
     return 0
 
 
+def cmd_primal(args) -> int:
+    from . import canonical, primal
+    from .artifacts import find_register, load_register
+    from .evaluate import reference_h0
+    from .instance import Payoffs, build_instance, target_from_margin
+    tag = (f"primal {args.dataset} s{args.seed} {args.rep} D={args.D} rho={args.rho} {args.expensive} "
+           f"budget={args.budget if args.budget is not None else 'none'} w2seed={args.w2_seed}")
+    reg = load_register(find_register(args.root, args.dataset, args.seed))
+    payoffs = Payoffs.from_ratio(args.rho, args.expensive)
+    inst = build_instance(reg.prob, reg.y, args.rep, args.D, payoffs, reg.model_ids)
+    prof = inst.profiles
+    say(tag, f"m={prof.m} N={prof.N} hash_instancia={canonical.instance_hash(prof)}")
+    res = primal.run(prof, budget=args.budget, seed=args.w2_seed)
+    rate = res.evaluations / res.seconds if res.seconds > 0 else float("inf")
+    sel = [j for j, b in enumerate(res.rule.x) if b]
+    say(tag, f"L0={res.rule.value} t={res.rule.t} selection={sel} witness_sha256={res.witness_hash}")
+    say(tag, f"evaluations={res.evaluations} exhausted={res.exhausted} local_optima={res.local_optima} "
+             f"seconds={res.seconds:.2f} rate={rate:.1f} evaluations/s")
+    K = target_from_margin(reference_h0(inst.P_profiles), prof.n_cases, payoffs, Fraction(args.margin))
+    say(tag, f"K={K} (margin {args.margin}): L0 {'beats' if res.rule.value >= K + 1 else 'does not beat'} the target")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="opf", description="opera-formulations command line")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -206,9 +234,21 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--write-canonical", default=None, help="write the canonical instance file here")
     p.add_argument("--enumerate", action="store_true", help="attempt the exact optimum by enumeration (m <= 25)")
     p.add_argument("--time-limit", type=float, default=86400.0, help="enumeration time limit in seconds")
+    p = sub.add_parser("primal", help="W1 and W2 on one instance")
+    p.add_argument("--root", required=True)
+    p.add_argument("--dataset", required=True)
+    p.add_argument("--seed", type=int, default=0)
+    p.add_argument("--rep", choices=["B", "P", "R"], default="P")
+    p.add_argument("--D", type=int, default=1000)
+    p.add_argument("--rho", type=int, default=5)
+    p.add_argument("--expensive", choices=["FN", "FP"], default="FN")
+    p.add_argument("--budget", type=int, default=None, help="evaluations of F (default: until local optima)")
+    p.add_argument("--w2-seed", type=int, default=0)
+    p.add_argument("--margin", default="1/100")
     args = parser.parse_args(argv)
     return {"env": cmd_env, "smoke": cmd_smoke, "check-matrices": cmd_check_matrices,
-            "check-reference": cmd_check_reference, "instance": cmd_instance}[args.command](args)
+            "check-reference": cmd_check_reference, "instance": cmd_instance,
+            "primal": cmd_primal}[args.command](args)
 
 
 if __name__ == "__main__":
