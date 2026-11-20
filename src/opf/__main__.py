@@ -28,6 +28,11 @@
                                            screening (Section 3.2) of every archived register cell
                                            (B, P and R, every cost ratio): writes a query registry
                                            to FILE (never overwritten) and prints its signature
+    python -m opf dsub-archive --root DIR --queries FILE --out DIR [--time-limit 600]
+                               [--branching BR1] [--no-pair-pruning]
+                                           timed D-sub runs (Section 9.2) on the open queries of a
+                                           registry built by screen-archive: canonical instances,
+                                           certificates checked by the warm verifier, runs.jsonl
 
 Exit code 0 means success; 1 means a check failed or a requested back end is missing.
 """
@@ -259,6 +264,62 @@ def cmd_screen_archive(args) -> int:
     return 0
 
 
+def cmd_dsub_archive(args) -> int:
+    import time as _time
+    from . import canonical, runner
+    from .artifacts import load_register
+    from .dsub import DsubConfig
+    from .instance import Payoffs, build_instance
+    from .registry import append_line, file_sha256, read_jsonl
+    tag = "dsub-archive"
+    t0 = _time.perf_counter()
+    config = DsubConfig(args.branching, pair_pruning=not args.no_pair_pruning)
+    queries = [q for q in read_jsonl(args.queries) if q["classe_inicial"] == "aberta"]
+    hash_consultas = file_sha256(args.queries)
+    inst_dir, cert_dir = os.path.join(args.out, "instances"), os.path.join(args.out, "certificates")
+    os.makedirs(inst_dir, exist_ok=True)
+    os.makedirs(cert_dir, exist_ok=True)
+    runs_path = os.path.join(args.out, "runs.jsonl")
+    warm = runner.warm_up()
+    verifier = runner.VerifierProcess()
+    t_inic = _time.perf_counter() - t0
+    say(tag, f"{len(queries)} open quer(ies); config {config.name}; budget {args.time_limit} s; "
+             f"start-up {t_inic:.1f} s (warm-up {warm:.1f} s, verifier {verifier.startup_seconds:.1f} s)")
+    registers = {}
+    failures = 0
+    try:
+        for k, q in enumerate(queries):
+            if q["registro"] not in registers:
+                registers[q["registro"]] = load_register(os.path.join(args.root, q["registro"]))
+            r = registers[q["registro"]]
+            inst = build_instance(r.prob, r.y, q["representacao"], int(q["D"]), Payoffs(int(q["a"]), int(q["b"])))
+            prof = inst.profiles
+            path = os.path.join(inst_dir, q["hash_instancia"] + ".bin")
+            if canonical.write(prof, path + ".tmp") != q["hash_instancia"]:
+                say(tag, f"FAIL {q['query_id']}: rebuilt instance differs from the registry")
+                failures += 1
+                continue
+            os.replace(path + ".tmp", path)
+            label = q["rotulos"][0]
+            say(tag, f"{label}: start (K={q['K']} L0={q['L0']} H_mon={q['limite_global']})")
+            rec = runner.timed_dsub(prof, q, path, args.queries, hash_consultas, cert_dir, verifier, config,
+                                    budget=args.time_limit, order=k, t_inic=t_inic)
+            append_line(runs_path, rec)
+            if rec["falha"] == "prova_invalida":
+                failures += 1
+            say(tag, f"{label}: {rec['veredito']} nodes={rec['nos']} leaves exato/int/par="
+                     f"{rec['folhas_exato']}/{rec['folhas_int']}/{rec['folhas_par']} "
+                     f"prep={rec['t_preparo_s']:.2f}s search={rec['t_busca_s']:.2f}s write={rec['t_escrita_s']:.2f}s "
+                     f"verify={rec['t_verificacao_s'] if rec['t_verificacao_s'] is None else round(rec['t_verificacao_s'], 2)}s "
+                     f"verifier={rec['status_verificador']} T-={rec['T_neg_s'] if rec['T_neg_s'] is None else round(rec['T_neg_s'], 2)} "
+                     f"cert={rec['bytes_certificado']} B ({rec['bytes_certificado_comprimido']} B zst) "
+                     f"incumbent={rec['incumbente']} failure={rec['falha']}")
+    finally:
+        verifier.close()
+    say(tag, f"done: {len(queries)} run(s), {failures} correctness failure(s); records in {runs_path}")
+    return 1 if failures else 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="opf", description="opera-formulations command line")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -305,10 +366,18 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--w2-budget", type=int, default=125000)
     p.add_argument("--w2-seed", type=int, default=0)
     p.add_argument("--memory-limit-gb", type=float, default=8.0)
+    p = sub.add_parser("dsub-archive", help="timed D-sub runs on the open queries of a registry")
+    p.add_argument("--root", required=True)
+    p.add_argument("--queries", required=True)
+    p.add_argument("--out", required=True)
+    p.add_argument("--time-limit", type=float, default=600.0)
+    p.add_argument("--branching", choices=["BR1", "BR0"], default="BR1")
+    p.add_argument("--no-pair-pruning", action="store_true")
     args = parser.parse_args(argv)
     return {"env": cmd_env, "smoke": cmd_smoke, "check-matrices": cmd_check_matrices,
             "check-reference": cmd_check_reference, "instance": cmd_instance,
-            "primal": cmd_primal, "screen-archive": cmd_screen_archive}[args.command](args)
+            "primal": cmd_primal, "screen-archive": cmd_screen_archive,
+            "dsub-archive": cmd_dsub_archive}[args.command](args)
 
 
 if __name__ == "__main__":
