@@ -29,10 +29,11 @@ CMD ["python", "-m", "opf", "env"]
 
 FROM highs AS gurobi
 COPY requirements-gurobi.txt .
-# The tests run here with the size-limited license that ships with gurobipy;
-# the full license only exists at run time.
+# The tests run here with the size-limited license that ships with gurobipy.
+# GRB_LICENSE_FILE is not set in the image: tools/run.sh sets it together with
+# the read-only mount of the WLS file. Without the mount (a plain docker run),
+# gurobipy falls back to the size-limited license instead of failing.
 RUN pip install --no-cache-dir -r requirements-gurobi.txt \
  && pip freeze > /work/environment-lock.txt \
  && python -m pytest -q
-ENV GRB_LICENSE_FILE=/opt/gurobi/gurobi.lic
 CMD ["python", "-m", "opf", "env"]
