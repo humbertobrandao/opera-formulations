@@ -55,10 +55,9 @@ def h_par(state: PairState, K: int | None = None, f: np.ndarray | None = None):
     modified in place) or from zero. With K, the flow stops at tau = H_free - K.
     Returns (bound, flow_result, f); the bound is H_free minus the flow value,
     exact when flow_result.maximal."""
-    forced = state.forced()
     if f is None:
-        f = np.zeros(forced.shape, dtype=np.int64)
+        f = np.zeros(state.Mmax.shape, dtype=np.int64)
     h_free = int(state.w_pos.sum())
     target = None if K is None else max(0, h_free - K)
-    res = flow.augment(forced, state.w_pos, state.c_neg, f, target=target)
+    res = flow.augment(state.Mmax, state.w_pos, state.c_neg, f, target=target)
     return h_free - res.value, res, f
