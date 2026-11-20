@@ -153,3 +153,20 @@ def test_primal_command(tmp_path):
                           "--rep", "P", "--D", "100", "--budget", "40"], capture_output=True, text=True)
     assert out.returncode == 0, out.stdout + out.stderr
     assert "L0=" in out.stdout and "evaluations=" in out.stdout and "the target" in out.stdout
+
+
+def test_screen_archive_command_writes_a_registry_once(tmp_path):
+    make_archive(str(tmp_path / "arc"))
+    out = tmp_path / "queries.jsonl"
+    def cmd(target):
+        return [sys.executable, "-m", "opf", "screen-archive", "--root", str(tmp_path / "arc"), "--out", str(target),
+                "--D", "100", "--w2-budget", "500"]
+    first = subprocess.run(cmd(out), capture_output=True, text=True)
+    assert first.returncode == 0, first.stdout + first.stderr
+    lines = [json.loads(l) for l in out.read_text().splitlines()]
+    assert sum(q["peso"] for q in lines) == 2 * 3       # rho 1 and 5, three representations
+    assert {q["classe_inicial"] for q in lines} <= {"GO_imediato", "NO-GO_imediato", "aberta", "triagem_incompleta"}
+    assert subprocess.run(cmd(out), capture_output=True, text=True).returncode != 0   # never overwritten
+    again = subprocess.run(cmd(tmp_path / "q2.jsonl"), capture_output=True, text=True)
+    sig = lambda o: [l for l in o.stdout.splitlines() if "signature" in l][0].split("= ")[1]
+    assert sig(first) == sig(again)

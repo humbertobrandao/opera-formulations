@@ -16,6 +16,11 @@
 # python:3.11.15-slim-bookworm, linux/amd64, pinned by digest
 FROM python@sha256:77923445c077d8eb971b14b2b114a1d9cd4a87edb4c75654820ca4832ee8cb15 AS highs
 WORKDIR /work
+# Numba compiles the hot loops once, during the build (the test suite calls every
+# compiled function), into a cache that the runs reuse; compilation never falls
+# inside a timed run. The directory is writable by the unprivileged run user.
+ENV NUMBA_CACHE_DIR=/opt/numba-cache NUMBA_NUM_THREADS=1
+RUN mkdir -p /opt/numba-cache && chmod 0777 /opt/numba-cache
 COPY requirements-highs.txt .
 RUN pip install --no-cache-dir -r requirements-highs.txt \
  && pip freeze > /work/environment-lock.txt
@@ -24,7 +29,8 @@ COPY src/ src/
 COPY tests/ tests/
 COPY tools/ tools/
 RUN pip install --no-cache-dir --no-deps -e . \
- && python -m pytest -q
+ && python -m pytest -q \
+ && chmod -R a+rwX /opt/numba-cache
 CMD ["python", "-m", "opf", "env"]
 
 FROM highs AS gurobi
@@ -35,5 +41,6 @@ COPY requirements-gurobi.txt .
 # gurobipy falls back to the size-limited license instead of failing.
 RUN pip install --no-cache-dir -r requirements-gurobi.txt \
  && pip freeze > /work/environment-lock.txt \
- && python -m pytest -q
+ && python -m pytest -q \
+ && chmod -R a+rwX /opt/numba-cache
 CMD ["python", "-m", "opf", "env"]
