@@ -1,0 +1,38 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "opera-formulations"
+version = "0.1.0"
+description = "Exact decision methods for threshold-consensus ensemble selection under asymmetric payoffs"
+readme = "README.md"
+license = {text = "MIT"}
+requires-python = ">=3.11"
+authors = [
+  {name = "Humberto Brandão"},
+  {name = "Assucena Lopes"},
+  {name = "Ricardo Cerri"},
+]
+# Exact versions live in requirements-*.txt; the ranges here only keep a local
+# install from drifting too far from the images.
+dependencies = [
+  "numpy>=2.2,<2.5",
+  "scipy>=1.15,<1.18",
+  "highspy>=1.12,<1.13",
+  "pyyaml>=6.0,<7",
+  "zstandard>=0.25,<0.26",
+]
+
+[project.optional-dependencies]
+gurobi = ["gurobipy==14.0.0"]
+test = ["pytest==9.2.0"]
+
+[project.scripts]
+opf = "opf.__main__:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

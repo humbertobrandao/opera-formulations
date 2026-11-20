@@ -1,0 +1,39 @@
+# Two targets:
+#
+#   highs   environment of record. Anyone can build it without a license; it
+#           builds the instances, runs the combinatorial methods, the verifier
+#           and the HiGHS tests, and checks every certificate of the article.
+#   gurobi  highs plus gurobipy 14.0.0, for the integer programming comparators.
+#           The WLS license file is mounted read-only at run time by
+#           tools/run.sh and is never copied into the image.
+#
+# Build (from the repository root):
+#   docker build -f docker/Dockerfile --target highs  -t opera-formulations:highs .
+#   docker build -f docker/Dockerfile --target gurobi -t opera-formulations:gurobi .
+#
+# Every build runs the test suite; a failing test stops the build.
+
+# python:3.11.15-slim-bookworm, linux/amd64, pinned by digest
+FROM python@sha256:77923445c077d8eb971b14b2b114a1d9cd4a87edb4c75654820ca4832ee8cb15 AS highs
+WORKDIR /work
+COPY requirements-highs.txt .
+RUN pip install --no-cache-dir -r requirements-highs.txt \
+ && pip freeze > /work/environment-lock.txt
+COPY pyproject.toml README.md LICENSE ./
+COPY src/ src/
+COPY tests/ tests/
+COPY tools/ tools/
+RUN pip install --no-cache-dir --no-deps -e . \
+ && python -m pytest -q
+CMD ["python", "-m", "opf", "env"]
+
+FROM highs AS gurobi
+COPY requirements-gurobi.txt .
+# The tests run here with the size-limited license that ships with gurobipy.
+# GRB_LICENSE_FILE is not set in the image: tools/run.sh sets it together with
+# the read-only mount of the WLS file. Without the mount (a plain docker run),
+# gurobipy falls back to the size-limited license instead of failing.
+RUN pip install --no-cache-dir -r requirements-gurobi.txt \
+ && pip freeze > /work/environment-lock.txt \
+ && python -m pytest -q
+CMD ["python", "-m", "opf", "env"]

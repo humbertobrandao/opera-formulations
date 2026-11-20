@@ -1,0 +1,215 @@
+"""Command-line entry point.
+
+    python -m opf env                      versions of Python, packages and solver back ends,
+                                           and the provenance variables set by tools/run.sh
+    python -m opf smoke [--size small|large|both] [--solvers highs,gurobi] [--seed 0]
+                                           solve the same knapsack with every back end and
+                                           check each answer in integer arithmetic
+    python -m opf check-matrices --root DIR [--dataset german] [--seed 0]
+                                           rebuild B, P and R of every archived audit run from
+                                           its register and compare element by element
+    python -m opf check-reference --root DIR [--dataset german] [--seed 0]
+                                           test 19: the record reference plus U0 equals the
+                                           kappa_ind archived with every audit run
+    python -m opf instance --root DIR --dataset german [--seed 0] [--rep P] [--D 1000]
+                           [--rho 5] [--expensive FN] [--write-canonical FILE]
+                           [--enumerate [--time-limit 86400]]
+                                           build one instance, print its size, hashes, trivial
+                                           bounds, record reference and utility targets;
+                                           optionally write the canonical instance file and
+                                           attempt the exact optimum by enumeration (m <= 25)
+
+Exit code 0 means success; 1 means a check failed or a requested back end is missing.
+"""
+
+from __future__ import annotations
+
+import argparse
+import os
+import platform
+import sys
+import time
+from fractions import Fraction
+
+import numpy as np
+
+from . import __version__
+from .log import say
+from . import solvers
+
+SMALL_N = 16      # enumerable: 65,536 subsets
+LARGE_N = 2500    # above the 2,000-variable limit of the size-limited Gurobi license
+
+
+def cmd_env(_args) -> int:
+    say("env", f"opf {__version__} on Python {platform.python_version()} ({platform.machine()})")
+    for dist in ("numpy", "scipy", "highspy", "gurobipy", "pyyaml", "zstandard"):
+        say("env", f"{dist:10s} {solvers._version(dist) or 'not installed'}")
+    for name, version in solvers.available().items():
+        say("env", f"solver {name:7s} {version or 'not available'}")
+    lic = os.environ.get("GRB_LICENSE_FILE")
+    if lic:
+        # Only whether the file is there; its content is never printed.
+        say("env", f"GRB_LICENSE_FILE set, file {'readable' if os.access(lic, os.R_OK) else 'NOT readable'}")
+    for var in ("GIT_COMMIT", "GIT_DIRTY", "IMAGE_NAME", "IMAGE_ID", "HOST_NAME", "PINNED_CORES"):
+        say("env", f"{var:12s} {os.environ.get(var) or '-'}")
+    say("env", f"logical CPUs visible: {len(os.sched_getaffinity(0)) if hasattr(os, 'sched_getaffinity') else os.cpu_count()}")
+    return 0
+
+
+def cmd_smoke(args) -> int:
+    present = {k for k, v in solvers.available().items() if v}
+    if args.solvers:
+        wanted = [s.strip() for s in args.solvers.split(",") if s.strip()]
+        unknown = [s for s in wanted if s not in solvers.BACKENDS]
+        if unknown:
+            say("smoke", f"FAIL unknown back end(s): {', '.join(unknown)}")
+            return 1
+    else:
+        wanted = [s for s in solvers.BACKENDS if s in present]
+    failures = 0
+    for s in wanted:
+        if s not in present:
+            say("smoke", f"FAIL {s}: requested but not available in this image")
+            failures += 1
+    runnable = [s for s in wanted if s in present]
+    sizes = {"small": [SMALL_N], "large": [LARGE_N], "both": [SMALL_N, LARGE_N]}[args.size]
+    for n in sizes:
+        tag = f"smoke n={n} seed={args.seed}"
+        kp = solvers.make_knapsack(n, args.seed)
+        say(tag, f"start: {len(runnable)} back end(s): {', '.join(runnable) or 'none'}")
+        reference, source = None, None
+        if n <= 20:
+            reference, source = solvers.optimum_by_enumeration(kp), "enumeration"
+            say(tag, f"reference optimum {reference} by enumeration")
+        for s in runnable:
+            res = solvers.solve(s, kp)
+            if res.value is None:
+                say(tag, f"FAIL {s}: {res.status} ({res.seconds:.2f} s)")
+                failures += 1
+                continue
+            if reference is None:
+                reference, source = res.value, s
+                say(tag, f"reference value {reference} taken from {s}")
+            ok = res.value == reference
+            failures += 0 if ok else 1
+            say(tag, f"{'PASS' if ok else 'FAIL'} {s}: value {res.value} vs {reference} ({source}), "
+                     f"{res.seconds:.2f} s")
+        say(tag, "end")
+    say("smoke", f"done: {failures} failure(s)")
+    return 1 if failures else 0
+
+
+def cmd_check_matrices(args) -> int:
+    from .artifacts import check_matrices
+    tag = "check-matrices"
+    say(tag, f"root={args.root} dataset={args.dataset or 'all'} seed={args.seed if args.seed is not None else 'all'}")
+    rep = check_matrices(args.root, args.dataset, args.seed, progress=lambda msg: say(tag, msg))
+    for (D, r), count in sorted(rep.by_cell.items()):
+        say(tag, f"D={D:<5d} {r}: {count} file(s)")
+    for line in rep.failures:
+        say(tag, f"FAIL {line}")
+    ok = rep.files > 0 and rep.different == 0 and not rep.failures
+    say(tag, f"{'PASS' if ok else 'FAIL'}: {rep.files} file(s), {rep.elements} element(s), "
+             f"{rep.different} different")
+    return 0 if ok else 1
+
+
+def cmd_check_reference(args) -> int:
+    from .artifacts import check_reference
+    tag = "check-reference"
+    say(tag, f"root={args.root} dataset={args.dataset or 'all'} seed={args.seed if args.seed is not None else 'all'}")
+    rep = check_reference(args.root, args.dataset, args.seed, progress=lambda msg: say(tag, msg))
+    for line in rep.failures:
+        say(tag, f"FAIL {line}")
+    ok = rep.runs > 0 and rep.different == 0 and not rep.failures
+    say(tag, f"{'PASS' if ok else 'FAIL'}: {rep.runs} run(s), {rep.different} different")
+    return 0 if ok else 1
+
+
+MARGINS = (Fraction(0), Fraction(1, 100), Fraction(5, 100))
+
+
+def cmd_instance(args) -> int:
+    from . import canonical
+    from .artifacts import find_register, load_register
+    from .evaluate import enumerate_all, reference_h0
+    from .instance import IntegerBoundError, Payoffs, build_instance, target_from_margin
+    tag = f"instance {args.dataset} s{args.seed} {args.rep} D={args.D} rho={args.rho} {args.expensive}"
+    reg = load_register(find_register(args.root, args.dataset, args.seed))
+    say(tag, f"register {reg.run_id}: register.npz sha256={reg.sha256}")
+    payoffs = Payoffs.from_ratio(args.rho, args.expensive)
+    try:
+        inst = build_instance(reg.prob, reg.y, args.rep, args.D, payoffs, reg.model_ids)
+    except IntegerBoundError as exc:
+        say(tag, f"FAIL {IntegerBoundError.code}: {exc}")
+        return 1
+    prof = inst.profiles
+    say(tag, f"n={prof.n_cases} positives={prof.n_cases_pos} m={prof.m}; payoffs a={payoffs.a} b={payoffs.b}")
+    say(tag, f"profiles N={prof.N} (N+={prof.positive.size}, N-={prof.negative.size}, "
+             f"zero-weight rows dropped={prof.zero_weight_rows})")
+    say(tag, f"hash_instancia={canonical.instance_hash(prof)}")
+    if args.write_canonical:
+        h = canonical.write(prof, args.write_canonical)
+        back, h_read = canonical.read(args.write_canonical)
+        same = h == h_read == canonical.instance_hash(back)
+        say(tag, f"canonical file written to {args.write_canonical}; read back {'identical' if same else 'DIFFERENT'}")
+        if not same:
+            return 1
+    levels = [int(np.unique(prof.A[:, j]).size) for j in range(prof.m)]
+    say(tag, f"distinct values per column among profiles: min={min(levels)} max={max(levels)}; "
+             f"largest score Q={prof.Q}")
+    say(tag, f"pair matrix N+ x N- = {prof.positive.size * prof.negative.size} "
+             f"({4 * prof.positive.size * prof.negative.size / 1e6:.1f} MB per matrix in int32)")
+    v_h0 = reference_h0(inst.P_profiles)
+    say(tag, f"H_free={prof.h_free} V_h0={v_h0} (computed on P with D={args.D}); "
+             f"U0=-a*n+={-payoffs.a * prof.n_cases_pos}")
+    for eps in MARGINS:
+        K = target_from_margin(v_h0, prof.n_cases, payoffs, eps)
+        say(tag, f"target h0 margin {eps}: K={K} (GO iff some rule reaches {K + 1})")
+    if args.enumerate:
+        res = enumerate_all(prof, time_limit=args.time_limit)
+        if not res.completed:
+            say(tag, f"enumeration stopped by the time limit after {res.selections} of {1 << prof.m} "
+                     f"selections ({res.seconds:.1f} s); no truth value")
+        else:
+            sel = [j for j, b in enumerate(res.optimum.x) if b]
+            say(tag, f"enumeration: U*={res.optimum.value} t*={res.optimum.t} selection={sel} "
+                     f"({res.selections} selections, {res.seconds:.1f} s)")
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="opf", description="opera-formulations command line")
+    sub = parser.add_subparsers(dest="command", required=True)
+    sub.add_parser("env", help="versions and provenance")
+    p = sub.add_parser("smoke", help="knapsack smoke test on every back end")
+    p.add_argument("--size", choices=["small", "large", "both"], default="small")
+    p.add_argument("--solvers", default="", help="comma-separated list; default: all available")
+    p.add_argument("--seed", type=int, default=0)
+    p = sub.add_parser("check-matrices", help="rebuild archived matrices and compare")
+    p.add_argument("--root", required=True, help="results directory copied from the audit repository")
+    p.add_argument("--dataset", default=None)
+    p.add_argument("--seed", type=int, default=None)
+    p = sub.add_parser("check-reference", help="test 19: record reference against archived kappa_ind")
+    p.add_argument("--root", required=True)
+    p.add_argument("--dataset", default=None)
+    p.add_argument("--seed", type=int, default=None)
+    p = sub.add_parser("instance", help="build one instance and print its summary")
+    p.add_argument("--root", required=True)
+    p.add_argument("--dataset", required=True)
+    p.add_argument("--seed", type=int, default=0)
+    p.add_argument("--rep", choices=["B", "P", "R"], default="P")
+    p.add_argument("--D", type=int, default=1000)
+    p.add_argument("--rho", type=int, default=5)
+    p.add_argument("--expensive", choices=["FN", "FP"], default="FN")
+    p.add_argument("--write-canonical", default=None, help="write the canonical instance file here")
+    p.add_argument("--enumerate", action="store_true", help="attempt the exact optimum by enumeration (m <= 25)")
+    p.add_argument("--time-limit", type=float, default=86400.0, help="enumeration time limit in seconds")
+    args = parser.parse_args(argv)
+    return {"env": cmd_env, "smoke": cmd_smoke, "check-matrices": cmd_check_matrices,
+            "check-reference": cmd_check_reference, "instance": cmd_instance}[args.command](args)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
