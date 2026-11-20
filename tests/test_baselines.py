@@ -1,0 +1,84 @@
+"""Comparators S0, S1 (two configurations), M-max and CP-SAT give the verdict of
+the enumeration (test 17, part of delivery 5 that does not depend on T3 and T4).
+
+Gurobi tests run in the gurobi image with the size-limited license, which these
+sizes respect; CP-SAT tests run in both images.
+"""
+
+import numpy as np
+import pytest
+
+from opf import baselines, primal
+from opf.evaluate import enumerate_all, utility
+from opf.instance import Payoffs, build_instance
+
+try:
+    import gurobipy  # noqa: F401
+    HAS_GUROBI = True
+except ImportError:
+    HAS_GUROBI = False
+
+
+@pytest.fixture(scope="module")
+def session():
+    if not HAS_GUROBI:
+        pytest.skip("gurobipy not available")
+    s = baselines.GurobiSession()
+    yield s
+    s.close()
+
+
+def instances(seed, count=50):
+    """50 registers with m <= 12 in B, P and R (one representation each, cycling)."""
+    rng = np.random.default_rng(seed)
+    out = []
+    for k in range(count):
+        n, m = int(rng.integers(20, 60)), int(rng.integers(2, 13))
+        prob = rng.random((n, m))
+        y = (rng.random(n) < 0.35).astype(np.int64)
+        rep = ("B", "P", "R")[k % 3]
+        prof = build_instance(prob, y, rep, 100, Payoffs(int(rng.integers(1, 6)), 1)).profiles
+        if prof.N:
+            out.append(prof)
+    return out
+
+
+def check(method, prof, K, expected, session=None, seed=0):
+    wit = primal.run(prof, budget=None, seed=0).rule
+    r = baselines.solve(method, prof, K, wit if wit.value < K + 1 else None, seed=seed, session=session)
+    assert r.verdict == expected, (method, K, r.verdict, r.status, r.failure)
+    if r.verdict == "GO":
+        assert r.rule.value >= K + 1 and utility(prof, np.array(r.rule.x), r.rule.t) == r.rule.value
+    return r
+
+
+@pytest.mark.parametrize("method", ["S0", "S1", "S1-agressivo", "M-max"])
+def test_17_gurobi_comparators_match_enumeration(method, session):
+    for prof in instances(171):
+        u = enumerate_all(prof).optimum.value
+        check(method, prof, u - 1, "GO", session)
+        check(method, prof, u, "NO-GO", session)
+
+
+def test_17_cpsat_matches_enumeration():
+    for prof in instances(172):
+        u = enumerate_all(prof).optimum.value
+        check("CP-SAT", prof, u - 1, "GO")
+        check("CP-SAT", prof, u, "NO-GO")
+
+
+def test_m_max_receives_a_feasible_start_and_reports_it(session):
+    prof = instances(173, 3)[0]
+    u = enumerate_all(prof).optimum.value
+    wit = primal.run(prof, budget=None).rule
+    r = baselines.solve("M-max", prof, u, wit, session=session)
+    assert r.start_passed == "inicial" and r.start_accepted in (True, False, None)
+    assert r.verdict == "NO-GO" and r.bound is not None and r.bound <= u + 0.5
+
+
+def test_seeds_do_not_change_verdicts(session):
+    prof = instances(174, 3)[1]
+    u = enumerate_all(prof).optimum.value
+    for seed in (0, 1, 2):
+        check("S1", prof, u, "NO-GO", session, seed)
+        check("CP-SAT", prof, u, "NO-GO", seed=seed)
