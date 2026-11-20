@@ -1,0 +1,122 @@
+[
+ {
+  "generator": "integers(0, top) rows, weights 1..3 with random sign",
+  "seed": 101,
+  "N": 30,
+  "m": 8,
+  "top": 5,
+  "hash_instancia": "756c2cb32aa3b2cf94c833f05cb471b7ccca5160132cda429f320d3329e70c08",
+  "K": 8,
+  "branching": "BR1",
+  "verdict": "NO-GO",
+  "nodes": 23
+ },
+ {
+  "generator": "integers(0, top) rows, weights 1..3 with random sign",
+  "seed": 102,
+  "N": 40,
+  "m": 10,
+  "top": 6,
+  "hash_instancia": "4a996fef10eba14d60c2e51ef9277df60694b5704e83eb5d8ba8c6e7656c7551",
+  "K": 16,
+  "branching": "BR1",
+  "verdict": "NO-GO",
+  "nodes": 67
+ },
+ {
+  "generator": "integers(0, top) rows, weights 1..3 with random sign",
+  "seed": 103,
+  "N": 60,
+  "m": 12,
+  "top": 4,
+  "hash_instancia": "b043fa1b62efd0aec5453c0e2e97691fb26e48dae98e3ce406ae70a903388a62",
+  "K": 20,
+  "branching": "BR1",
+  "verdict": "NO-GO",
+  "nodes": 122
+ },
+ {
+  "generator": "integers(0, top) rows, weights 1..3 with random sign",
+  "seed": 104,
+  "N": 25,
+  "m": 9,
+  "top": 8,
+  "hash_instancia": "e65b4929a023ad769bd4fba8b62c5df04fe0c7a659742d5d47d18041735a3916",
+  "K": 28,
+  "branching": "BR1",
+  "verdict": "NO-GO",
+  "nodes": 9
+ },
+ {
+  "generator": "integers(0, top) rows, weights 1..3 with random sign",
+  "seed": 105,
+  "N": 50,
+  "m": 11,
+  "top": 5,
+  "hash_instancia": "f406698cb15d7ff0c8a96d02d5da9a18b8c5d1d80276fce4debac6bc7f53eca4",
+  "K": 7,
+  "branching": "BR1",
+  "verdict": "NO-GO",
+  "nodes": 178
+ },
+ {
+  "generator": "integers(0, top) rows, weights 1..3 with random sign",
+  "seed": 106,
+  "N": 30,
+  "m": 8,
+  "top": 5,
+  "hash_instancia": "b6b39644aa02cfc19a8d2a7fdfa9f93af44a210abeac4493d7fd88b49f060365",
+  "K": 20,
+  "branching": "BR0",
+  "verdict": "NO-GO",
+  "nodes": 19
+ },
+ {
+  "generator": "integers(0, top) rows, weights 1..3 with random sign",
+  "seed": 107,
+  "N": 40,
+  "m": 10,
+  "top": 6,
+  "hash_instancia": "07d2774b68c0cbda1510c038b8192fdd04a892b0288c3ff9a71115e960545dc8",
+  "K": 22,
+  "branching": "BR0",
+  "verdict": "NO-GO",
+  "nodes": 123
+ },
+ {
+  "generator": "integers(0, top) rows, weights 1..3 with random sign",
+  "seed": 108,
+  "N": 60,
+  "m": 12,
+  "top": 4,
+  "hash_instancia": "88882ef5f314871bfe3c8ec9e99394a2f5a8e1ca594e498082c2aa22e9ed3942",
+  "K": 21,
+  "branching": "BR0",
+  "verdict": "NO-GO",
+  "nodes": 170
+ },
+ {
+  "generator": "integers(0, top) rows, weights 1..3 with random sign",
+  "seed": 109,
+  "N": 80,
+  "m": 12,
+  "top": 7,
+  "hash_instancia": "4b9fa27389f57510ff96b4363d34bdc601147c88227d38717bb3ceb17c92fc5a",
+  "K": 15,
+  "branching": "BR1",
+  "verdict": "NO-GO",
+  "nodes": 127
+ },
+ {
+  "generator": "integers(0, top) rows, weights 1..3 with random sign",
+  "seed": 110,
+  "N": 80,
+  "m": 12,
+  "top": 7,
+  "hash_instancia": "c12758328d920f9141a6aea23fe283d0c63cb57a9d46fe1b7eb92478973637f3",
+  "K": 47,
+  "branching": "BR0",
+  "verdict": "NO-GO",
+  "nodes": 314
+ }
+]

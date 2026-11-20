@@ -64,9 +64,15 @@ class Screening:
 
 
 def screen(prof: Profiles, K: int, w2_budget: int | None, w2_seed: int = 0,
-           memory_limit_bytes: int | None = None, safety_cap_s: float = SAFETY_CAP_SECONDS) -> Screening:
-    """Screen the query 'is there a rule with V >= K + 1?' on one instance."""
+           memory_limit_bytes: int | None = None, safety_cap_s: float = SAFETY_CAP_SECONDS,
+           keep: dict | None = None) -> Screening:
+    """Screen the query 'is there a rule with V >= K + 1?' on one instance.
+    When a dict is passed as keep, it receives the W2 rule and, when computed,
+    the pair state and the global flow (used to write the one-leaf certificate
+    of an immediate NO-GO)."""
     res = primal.run(prof, budget=w2_budget, seed=w2_seed)
+    if keep is not None:
+        keep["rule"] = res.rule
     witness = {"x": list(res.rule.x), "t": res.rule.t, "sha256": res.witness_hash}
     h_free = prof.h_free
     common = dict(K=int(K), L0=res.rule.value, testemunha_W2=witness, orcamento_W2=w2_budget, semente_W2=w2_seed,
@@ -88,8 +94,10 @@ def screen(prof: Profiles, K: int, w2_budget: int | None, w2_seed: int = 0,
     f = np.zeros(forced.shape, dtype=np.int64)
     tau = h_free - K
     t1 = time.perf_counter()
-    fr = flow.augment(forced, state.w_pos, state.c_neg, f, target=max(0, tau), deadline=t1 + safety_cap_s)
+    fr = flow.augment(state.Mmax, state.w_pos, state.c_neg, f, target=max(0, tau), deadline=t1 + safety_cap_s)
     t_flow = time.perf_counter() - t1
+    if keep is not None:
+        keep["state"], keep["flow"] = state, f
     timing = dict(t_pares_s=t_pairs, t_fluxo_global_s=t_flow, pares_forcados_globais=int(forced.sum()),
                   memoria_prevista_bytes=need)
     if fr.timed_out:

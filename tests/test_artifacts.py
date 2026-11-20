@@ -170,3 +170,25 @@ def test_screen_archive_command_writes_a_registry_once(tmp_path):
     again = subprocess.run(cmd(tmp_path / "q2.jsonl"), capture_output=True, text=True)
     sig = lambda o: [l for l in o.stdout.splitlines() if "signature" in l][0].split("= ")[1]
     assert sig(first) == sig(again)
+
+
+def test_dsub_archive_command_records_verified_runs(tmp_path):
+    make_archive(str(tmp_path / "arc"))
+    q = tmp_path / "queries.jsonl"
+    out = subprocess.run([sys.executable, "-m", "opf", "screen-archive", "--root", str(tmp_path / "arc"),
+                          "--out", str(q), "--D", "100", "--margin", "1/20", "--w2-budget", "500"],
+                         capture_output=True, text=True)
+    assert out.returncode == 0, out.stdout + out.stderr
+    run = subprocess.run([sys.executable, "-m", "opf", "dsub-archive", "--root", str(tmp_path / "arc"),
+                          "--queries", str(q), "--out", str(tmp_path / "out"), "--time-limit", "60"],
+                         capture_output=True, text=True)
+    assert run.returncode == 0, run.stdout + run.stderr
+    opened = [json.loads(l) for l in q.read_text().splitlines() if json.loads(l)["classe_inicial"] == "aberta"]
+    runs_file = tmp_path / "out" / "runs.jsonl"
+    runs = [json.loads(l) for l in runs_file.read_text().splitlines()] if runs_file.exists() else []
+    assert len(opened) >= 2 and len(runs) == len(opened)    # this archive has open queries at margin 1/20
+    for r in runs:
+        assert r["veredito"] in ("GO", "NO-GO", "INCONCLUSIVO") and r["falha"] != "prova_invalida"
+        if r["veredito"] == "NO-GO":
+            assert r["status_verificador"] == "VALIDO" and r["garantia"] == "prova_conferida"
+            assert os.path.exists(tmp_path / "out" / "certificates" / (r["run_id"] + ".jsonl.zst"))

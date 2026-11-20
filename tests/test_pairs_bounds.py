@@ -109,15 +109,15 @@ def test_flow_equals_brute_force_closure_and_respects_targets():
             st.fix(j, 0)
         forced = st.forced()
         f = np.zeros(forced.shape, dtype=np.int64)
-        res = flow.augment(forced, st.w_pos, st.c_neg, f)
+        res = flow.augment(st.Mmax, st.w_pos, st.c_neg, f)
         assert res.maximal and flow.check_feasible(f, forced, st.w_pos, st.c_neg)
         assert int(st.w_pos.sum()) - res.value == brute_closure(st.w_pos, st.c_neg, forced)
         if res.value >= 1:
             g = np.zeros_like(f)
-            part = flow.augment(forced, st.w_pos, st.c_neg, g, target=res.value - 1)
+            part = flow.augment(st.Mmax, st.w_pos, st.c_neg, g, target=res.value - 1)
             assert part.reached and part.value == res.value - 1     # last augmentation truncated
             assert flow.check_feasible(g, forced, st.w_pos, st.c_neg)
-            rest = flow.augment(forced, st.w_pos, st.c_neg, g)      # inherited flow, resumed
+            rest = flow.augment(st.Mmax, st.w_pos, st.c_neg, g)     # inherited flow, resumed
             assert rest.value == res.value
 
 
@@ -129,7 +129,7 @@ def test_flow_equals_scipy_maximum_flow_on_larger_networks():
         w = rng.integers(1, 30, size=P).astype(np.int64)
         c = rng.integers(1, 30, size=Q).astype(np.int64)
         f = np.zeros((P, Q), dtype=np.int64)
-        res = flow.augment(forced, w, c, f)
+        res = flow.augment(flow.as_contrast(forced), w, c, f)
         pi, ni = np.nonzero(forced)
         big = int(w.sum()) + 1
         rows = np.r_[np.zeros(P, int), 1 + pi, 1 + P + np.arange(Q)]
