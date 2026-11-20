@@ -23,6 +23,11 @@
                                            W1 and W2 on one instance: witness, its value L0, the
                                            evaluations used and their rate (used to calibrate the
                                            W2 budget), and whether L0 already beats the target
+    python -m opf screen-archive --root DIR --out FILE [--D 1000] [--margin 1/100]
+                                 [--w2-budget 125000] [--w2-seed 0] [--memory-limit-gb 8]
+                                           screening (Section 3.2) of every archived register cell
+                                           (B, P and R, every cost ratio): writes a query registry
+                                           to FILE (never overwritten) and prints its signature
 
 Exit code 0 means success; 1 means a check failed or a requested back end is missing.
 """
@@ -207,6 +212,53 @@ def cmd_primal(args) -> int:
     return 0
 
 
+def cmd_screen_archive(args) -> int:
+    from . import canonical
+    from .artifacts import audit_runs, load_register
+    from .evaluate import reference_h0
+    from .instance import Payoffs, build_instance, target_from_margin
+    from .registry import QueryRegistry, query_record
+    from .screening import screen
+    tag = "screen-archive"
+    margin = Fraction(args.margin)
+    limit = int(args.memory_limit_gb * 1024 ** 3)
+    cells = sorted({(str(c["register_run_id"]), str(c["dataset"]), int(c["seed"]), int(c["rho"]), str(c["expensive"]))
+                    for _, c in audit_runs(args.root)})
+    say(tag, f"{len(cells)} register cell(s); D={args.D} margin={margin} W2 budget={args.w2_budget} "
+             f"seed={args.w2_seed} memory limit={args.memory_limit_gb} GB")
+    reg = QueryRegistry()
+    registers = {}
+    for reg_id, dataset, seed, rho, expensive in cells:
+        if reg_id not in registers:
+            registers[reg_id] = load_register(os.path.join(args.root, reg_id))
+        r = registers[reg_id]
+        payoffs = Payoffs.from_ratio(rho, expensive)
+        for rep in ("B", "P", "R"):
+            inst = build_instance(r.prob, r.y, rep, args.D, payoffs, r.model_ids)
+            prof = inst.profiles
+            K = target_from_margin(reference_h0(inst.P_profiles), prof.n_cases, payoffs, margin)
+            s = screen(prof, K, args.w2_budget, args.w2_seed, memory_limit_bytes=limit)
+            meta = {"registro": reg_id, "registro_sha256": r.sha256, "base": dataset,
+                    "papel_base": "desenvolvimento" if dataset in ("german", "taiwan") else "avaliacao",
+                    "semente_celula": seed, "representacao": rep, "D": args.D, "m": prof.m,
+                    "a": payoffs.a, "b": payoffs.b, "referencia": "h0", "margem": str(margin)}
+            label = f"{dataset} s{seed} {rep} D={args.D} rho={rho} {expensive}"
+            reg.add(query_record(meta, s.as_dict(), canonical.instance_hash(prof), label))
+            extra = (f"H_mon={s.limite_global}" if s.classe_inicial == "aberta" else
+                     f"bound<={s.limite_global}" if s.classe_inicial == "NO-GO_imediato" else "")
+            say(tag, f"{label}: N+={int((prof.w > 0).sum())} N-={int((prof.w < 0).sum())} K={K} L0={s.L0} "
+                     f"-> {s.classe_inicial} {extra} (W2 {s.avaliacoes_W2} evaluations, {s.t_W2_s:.2f} s; "
+                     f"flow {s.t_fluxo_global_s if s.t_fluxo_global_s is None else round(s.t_fluxo_global_s, 2)} s)")
+    counts = {}
+    for q in reg.queries.values():
+        counts[q["classe_inicial"]] = counts.get(q["classe_inicial"], 0) + q["peso"]
+    h = reg.write(args.out)
+    say(tag, "classes (cells): " + ", ".join(f"{k}={v}" for k, v in sorted(counts.items())))
+    say(tag, f"queries={len(reg.queries)} written to {args.out} sha256={h}")
+    say(tag, f"signature (every field except times) = {reg.signature()}")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="opf", description="opera-formulations command line")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -245,10 +297,18 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--budget", type=int, default=None, help="evaluations of F (default: until local optima)")
     p.add_argument("--w2-seed", type=int, default=0)
     p.add_argument("--margin", default="1/100")
+    p = sub.add_parser("screen-archive", help="screen every archived register cell into a query registry")
+    p.add_argument("--root", required=True)
+    p.add_argument("--out", required=True)
+    p.add_argument("--D", type=int, default=1000)
+    p.add_argument("--margin", default="1/100")
+    p.add_argument("--w2-budget", type=int, default=125000)
+    p.add_argument("--w2-seed", type=int, default=0)
+    p.add_argument("--memory-limit-gb", type=float, default=8.0)
     args = parser.parse_args(argv)
     return {"env": cmd_env, "smoke": cmd_smoke, "check-matrices": cmd_check_matrices,
             "check-reference": cmd_check_reference, "instance": cmd_instance,
-            "primal": cmd_primal}[args.command](args)
+            "primal": cmd_primal, "screen-archive": cmd_screen_archive}[args.command](args)
 
 
 if __name__ == "__main__":
