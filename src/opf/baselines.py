@@ -86,23 +86,50 @@ def _witness_z(prof: Profiles, witness: Rule) -> np.ndarray:
 
 class GurobiSession:
     """One Gurobi environment per process, started (license session included)
-    before any clock runs; its start-up time is t_inic."""
+    before any clock runs; its start-up time is t_inic.
 
-    def __init__(self):
+    The academic WLS license allows two simultaneous sessions, and a session
+    keeps counting for a while after its process ends. When the license refuses
+    a new session for that reason, the session waits on its own: it logs the
+    refusal, tries again every retry_s seconds and gives up only after wait_s
+    seconds, so nobody has to watch the license by hand."""
+
+    def __init__(self, wait_s: float = 3600.0, retry_s: float = 60.0, log=None):
         import gurobipy as gp
         t = time.perf_counter()
         self.gp = gp
-        self.env = gp.Env(empty=True)
-        # The log is kept inside the process (never printed): the message
-        # callback of M-max reads it to learn whether the start was used.
-        self.env.setParam("LogToConsole", 0)
-        self.env.setParam("OutputFlag", 1)
-        self.env.start()
+        self.license_waits = 0
+        deadline = t + wait_s
+        while True:
+            env = gp.Env(empty=True)
+            # The log is kept inside the process (never printed): the message
+            # callback of M-max reads it to learn whether the start was used.
+            env.setParam("LogToConsole", 0)
+            env.setParam("OutputFlag", 1)
+            try:
+                env.start()
+                break
+            except gp.GurobiError as exc:
+                env.dispose()
+                busy = "too many sessions" in str(exc).lower()
+                if not busy or time.perf_counter() + retry_s > deadline:
+                    raise LicenseUnavailable(str(exc)) from exc
+                self.license_waits += 1
+                if log:
+                    log(f"license busy ({exc}); waiting {retry_s:.0f} s before trying again")
+                time.sleep(retry_s)
+        self.env = env
         self.startup_seconds = time.perf_counter() - t
         self.version = ".".join(str(v) for v in gp.gurobi.version())
+        if log and self.license_waits:
+            log(f"license session opened after {self.license_waits} wait(s), {self.startup_seconds:.0f} s")
 
     def close(self):
         self.env.dispose()
+
+
+class LicenseUnavailable(RuntimeError):
+    """The license refused a session and did not free one within the waiting time."""
 
 
 def _gurobi_model(session: GurobiSession, prof: Profiles, K: int | None, indicators: bool, maximize: bool):

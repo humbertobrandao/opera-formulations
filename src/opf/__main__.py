@@ -346,7 +346,14 @@ def cmd_solvers_archive(args) -> int:
     os.makedirs(args.out, exist_ok=True)
     runs_path = os.path.join(args.out, "runs.jsonl")
     t0 = _time.perf_counter()
-    session = GurobiSession() if any(m != "CP-SAT" for m in methods) else None
+    session = None
+    if any(m != "CP-SAT" for m in methods):
+        from .baselines import LicenseUnavailable
+        try:
+            session = GurobiSession(wait_s=args.wait_license, log=lambda msg: say(tag, msg))
+        except LicenseUnavailable as exc:
+            say(tag, f"FAIL no Gurobi license session within {args.wait_license:.0f} s: {exc}")
+            return 1
     t_inic = _time.perf_counter() - t0
     say(tag, f"{len(queries)} open quer(ies); methods {methods}; seeds {seeds}; budget {args.time_limit} s; "
              f"start-up {t_inic:.2f} s" + (f" (Gurobi {session.version})" if session else ""))
@@ -384,7 +391,7 @@ def cmd_gurobi_probe(args) -> int:
     tag = f"gurobi-probe {socket.gethostname()}"
     try:
         t = _time.perf_counter()
-        s = GurobiSession()
+        s = GurobiSession(wait_s=0.0)          # the probe measures the license: it never waits
         say(tag, f"session opened in {_time.perf_counter() - t:.2f} s (Gurobi {s.version})")
         # The model is solved inside this one session, so each probe holds exactly one license session.
         gp = s.gp
@@ -467,6 +474,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--methods", default="S0,S1,S1-agressivo,M-max,CP-SAT")
     p.add_argument("--seeds", default="0,1,2")
     p.add_argument("--time-limit", type=float, default=600.0)
+    p.add_argument("--wait-license", type=float, default=3600.0,
+                   help="seconds to wait for a free Gurobi license session before giving up")
     p = sub.add_parser("gurobi-probe", help="open and hold one Gurobi session")
     p.add_argument("--hold", type=float, default=20.0)
     args = parser.parse_args(argv)

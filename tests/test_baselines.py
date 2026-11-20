@@ -82,3 +82,37 @@ def test_seeds_do_not_change_verdicts(session):
     for seed in (0, 1, 2):
         check("S1", prof, u, "NO-GO", session, seed)
         check("CP-SAT", prof, u, "NO-GO", seed=seed)
+
+
+def test_session_waits_while_the_license_is_busy(monkeypatch):
+    """A refused session is retried until the license frees one; other errors are not retried."""
+    if not HAS_GUROBI:
+        pytest.skip("gurobipy not available")
+    import gurobipy as gp
+    calls = {"n": 0}
+    real_start = gp.Env.start
+
+    class FakeEnv:
+        def __init__(self, empty=True):
+            pass
+
+        def setParam(self, *a):
+            pass
+
+        def start(self):
+            calls["n"] += 1
+            if calls["n"] < 3:
+                raise gp.GurobiError(10009, "Too many sessions, 5 active sessions for a baseline of 2")
+
+        def dispose(self):
+            pass
+
+    monkeypatch.setattr(gp, "Env", FakeEnv)
+    monkeypatch.setattr(baselines.time, "sleep", lambda s: None)
+    messages = []
+    s = baselines.GurobiSession(wait_s=600, retry_s=60, log=messages.append)
+    assert calls["n"] == 3 and s.license_waits == 2
+    assert any("license busy" in m for m in messages)
+    calls["n"] = -100
+    with pytest.raises(baselines.LicenseUnavailable):
+        baselines.GurobiSession(wait_s=0, retry_s=60)
