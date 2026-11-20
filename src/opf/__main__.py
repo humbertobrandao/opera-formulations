@@ -33,6 +33,13 @@
                                            timed D-sub runs (Section 9.2) on the open queries of a
                                            registry built by screen-archive: canonical instances,
                                            certificates checked by the warm verifier, runs.jsonl
+    python -m opf solvers-archive --root DIR --queries FILE --out DIR [--methods S0,S1,M-max,CP-SAT]
+                                  [--seeds 0,1,2] [--time-limit 600]
+                                           timed comparator runs on the open queries of a registry
+    python -m opf gurobi-probe [--hold 20]
+                                           open a Gurobi session, solve a model above the size-limited
+                                           license, hold the session; run six at once to check that the
+                                           license accepts six simultaneous sessions
 
 Exit code 0 means success; 1 means a check failed or a requested back end is missing.
 """
@@ -320,6 +327,86 @@ def cmd_dsub_archive(args) -> int:
     return 1 if failures else 0
 
 
+def cmd_solvers_archive(args) -> int:
+    import time as _time
+    from . import runner
+    from .artifacts import load_register
+    from .baselines import METHODS, GurobiSession
+    from .instance import Payoffs, build_instance
+    from .registry import append_line, file_sha256, read_jsonl
+    tag = "solvers-archive"
+    methods = [m.strip() for m in args.methods.split(",") if m.strip()]
+    unknown = [m for m in methods if m not in METHODS]
+    if unknown:
+        say(tag, f"FAIL unknown method(s): {', '.join(unknown)}")
+        return 1
+    seeds = [int(s) for s in args.seeds.split(",")]
+    queries = [q for q in read_jsonl(args.queries) if q["classe_inicial"] == "aberta"]
+    hash_consultas = file_sha256(args.queries)
+    os.makedirs(args.out, exist_ok=True)
+    runs_path = os.path.join(args.out, "runs.jsonl")
+    t0 = _time.perf_counter()
+    session = GurobiSession() if any(m != "CP-SAT" for m in methods) else None
+    t_inic = _time.perf_counter() - t0
+    say(tag, f"{len(queries)} open quer(ies); methods {methods}; seeds {seeds}; budget {args.time_limit} s; "
+             f"start-up {t_inic:.2f} s" + (f" (Gurobi {session.version})" if session else ""))
+    registers, failures, order = {}, 0, 0
+    try:
+        for q in queries:
+            if q["registro"] not in registers:
+                registers[q["registro"]] = load_register(os.path.join(args.root, q["registro"]))
+            r = registers[q["registro"]]
+            prof = build_instance(r.prob, r.y, q["representacao"], int(q["D"]), Payoffs(int(q["a"]), int(q["b"]))).profiles
+            label = q["rotulos"][0]
+            for method in methods:
+                for seed in seeds:
+                    rec = runner.timed_solver(method, prof, q, hash_consultas, seed, args.time_limit, session,
+                                              order, t_inic)
+                    order += 1
+                    append_line(runs_path, rec)
+                    if rec["falha"] == "incumbente_rejeitado":
+                        failures += 1
+                    say(tag, f"{label} {method} seed={seed}: {rec['veredito']} status={rec['status_solver']} "
+                             f"prep={rec['t_preparo_s']:.2f}s search={rec['t_busca_s']:.2f}s nodes={rec['nos']} "
+                             f"bound={rec['limite_final']} start={rec['start_passado']}/{rec['start_aceito']} "
+                             f"failure={rec['falha']}")
+    finally:
+        if session is not None:
+            session.close()
+    say(tag, f"done: {order} run(s), {failures} rejected incumbent(s); records in {runs_path}")
+    return 0
+
+
+def cmd_gurobi_probe(args) -> int:
+    import socket
+    import time as _time
+    from .baselines import GurobiSession
+    tag = f"gurobi-probe {socket.gethostname()}"
+    try:
+        t = _time.perf_counter()
+        s = GurobiSession()
+        say(tag, f"session opened in {_time.perf_counter() - t:.2f} s (Gurobi {s.version})")
+        # The model is solved inside this one session, so each probe holds exactly one license session.
+        gp = s.gp
+        kp = solvers.make_knapsack(LARGE_N, 0)
+        model = gp.Model(env=s.env)
+        model.Params.Threads = 1
+        x = model.addMVar(kp.n, vtype=gp.GRB.BINARY)
+        model.setObjective(kp.values.astype(float) @ x, gp.GRB.MAXIMIZE)
+        model.addConstr(kp.weights.astype(float) @ x <= kp.capacity)
+        model.optimize()
+        ok = model.Status == gp.GRB.OPTIMAL
+        say(tag, f"model with {LARGE_N} variables: status {model.Status} value {model.ObjVal if model.SolCount else None}")
+        _time.sleep(args.hold)
+        model.dispose()
+        s.close()
+    except Exception as exc:              # a refused license arrives here
+        say(tag, f"FAIL {type(exc).__name__}: {exc}")
+        return 1
+    say(tag, "PASS" if ok else "FAIL")
+    return 0 if ok else 1
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="opf", description="opera-formulations command line")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -373,11 +460,21 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--time-limit", type=float, default=600.0)
     p.add_argument("--branching", choices=["BR1", "BR0"], default="BR1")
     p.add_argument("--no-pair-pruning", action="store_true")
+    p = sub.add_parser("solvers-archive", help="timed comparator runs on the open queries of a registry")
+    p.add_argument("--root", required=True)
+    p.add_argument("--queries", required=True)
+    p.add_argument("--out", required=True)
+    p.add_argument("--methods", default="S0,S1,S1-agressivo,M-max,CP-SAT")
+    p.add_argument("--seeds", default="0,1,2")
+    p.add_argument("--time-limit", type=float, default=600.0)
+    p = sub.add_parser("gurobi-probe", help="open and hold one Gurobi session")
+    p.add_argument("--hold", type=float, default=20.0)
     args = parser.parse_args(argv)
     return {"env": cmd_env, "smoke": cmd_smoke, "check-matrices": cmd_check_matrices,
             "check-reference": cmd_check_reference, "instance": cmd_instance,
             "primal": cmd_primal, "screen-archive": cmd_screen_archive,
-            "dsub-archive": cmd_dsub_archive}[args.command](args)
+            "dsub-archive": cmd_dsub_archive, "solvers-archive": cmd_solvers_archive,
+            "gurobi-probe": cmd_gurobi_probe}[args.command](args)
 
 
 if __name__ == "__main__":
