@@ -1,0 +1,372 @@
+"""Campaigns: a fixed plan of runs shared by long-lived workers
+(specification Section 9.5; decisions PO-D29 to PO-D33).
+
+A campaign is a directory (results/campaigns/<name>/) with:
+
+  campaign.json   what the plan was built from (queries file and its hash,
+                  register root, order seed, budgets); written once
+  plan.jsonl      the jobs, in the drawn order; written once
+  claims/         <job_id>.<launch> created atomically by the worker that takes
+                  the job (O_CREAT | O_EXCL), so no job runs twice in a launch
+  runs/           <job_id>.json, the record of a finished job (atomic rename)
+  instances/      canonical instances read by the verifier
+
+Workers are processes that live through the whole campaign, one per container,
+pinned by tools/campaign.py to their cores:
+
+  timed workers     one per physical performance core (both logical CPUs);
+                    a timed worker with a Gurobi license opens one session at
+                    start-up and reuses it for every run (t_inic, outside the
+                    budget), so sessions are never opened in bursts
+  untimed workers   one per efficiency core; untimed jobs only (enumerations)
+
+Each worker walks the plan in its order and takes the first job it may run:
+the right class, a license if the job needs Gurobi, no record yet, no claim in
+this launch. Load jobs (papel 'carga') exist only to keep the machine under the
+planned load while measured jobs run; a worker takes one only while some
+measured job has no record yet. The slot of each run is therefore the first
+free worker in a randomly drawn order; it is recorded in the run (nucleos,
+trabalhador, licenca).
+
+Resume: a new launch (a new launch id) redoes every job without a record; jobs
+with a record are never repeated. When a worker container dies in the middle
+of a job (for instance killed for exceeding its memory limit), the supervisor
+starts it again and the worker closes the orphan job with an INCONCLUSIVO
+record ('estouro_memoria' when the exit code was 137), so a job that breaks
+the memory limit is not retried forever.
+"""
+
+from __future__ import annotations
+
+import datetime
+import hashlib
+import json
+import os
+import time
+
+import numpy as np
+
+from .log import say
+from .registry import file_sha256, read_jsonl
+
+GUROBI_METHODS = {"S0", "S1", "S1-agressivo", "M-max"}
+TIMED_METHODS = GUROBI_METHODS | {"D-sub", "D-sub-BR0", "D-sub-sem-poda", "CP-SAT"}
+UNTIMED_METHODS = {"E0"}
+
+
+def now() -> str:
+    return datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+
+
+def _write_once(path: str, text: str) -> None:
+    with open(path, "x", encoding="utf-8") as fh:
+        fh.write(text)
+
+
+def _atomic_json(path: str, rec: dict) -> None:
+    tmp = path + f".tmp{os.getpid()}"
+    with open(tmp, "w", encoding="utf-8") as fh:
+        json.dump(rec, fh, sort_keys=True, ensure_ascii=True)
+        fh.flush()
+        os.fsync(fh.fileno())
+    os.replace(tmp, path)
+
+
+def job(method: str, query_id: str, seed: int, budget: float, papel: str = "medida") -> dict:
+    if method not in TIMED_METHODS | UNTIMED_METHODS:
+        raise ValueError(f"unknown method {method}")
+    return {"metodo": method, "query_id": query_id, "semente": int(seed), "orcamento_s": float(budget),
+            "classe": "nao_cronometrada" if method in UNTIMED_METHODS else "cronometrada",
+            "gurobi": method in GUROBI_METHODS, "papel": papel}
+
+
+def write_plan(camp: str, queries_path: str, root: str, measured: list[dict], order_seed: int,
+               load: list[dict] | None = None, meta: dict | None = None) -> dict:
+    """Draw the order of the measured jobs (seed recorded), append the load jobs
+    after them, and write campaign.json and plan.jsonl once."""
+    os.makedirs(camp, exist_ok=False)
+    for sub in ("claims", "runs", "instances"):
+        os.makedirs(os.path.join(camp, sub))
+    perm = np.random.default_rng(order_seed).permutation(len(measured)) if measured else []
+    jobs = [dict(measured[int(i)]) for i in perm] + [dict(j) for j in (load or [])]
+    for k, j in enumerate(jobs):
+        j["job_id"] = f"j{k:05d}"
+        j["ordem"] = k
+    info = {"nome": os.path.basename(os.path.normpath(camp)), "criado": now(), "consultas": queries_path,
+            "hash_consultas": file_sha256(queries_path), "raiz_registros": root, "semente_ordem": int(order_seed),
+            "n_medidas": len(measured), "n_carga": len(load or [])}
+    info.update(meta or {})
+    _write_once(os.path.join(camp, "campaign.json"), json.dumps(info, indent=1, sort_keys=True) + "\n")
+    _write_once(os.path.join(camp, "plan.jsonl"),
+                "".join(json.dumps(j, sort_keys=True) + "\n" for j in jobs))
+    return info
+
+
+def open_query_jobs(queries_path: str, methods: list[str], seeds: list[int], budget: float) -> list[dict]:
+    """Every open query of the registry with every method; the D-sub is
+    deterministic and runs once, the solvers once per seed."""
+    out = []
+    for q in read_jsonl(queries_path):
+        if q["classe_inicial"] != "aberta":
+            continue
+        for m in methods:
+            for s in ([0] if m.startswith("D-sub") or m == "E0" else seeds):
+                out.append(job(m, q["query_id"], s, budget))
+    return out
+
+
+class Campaign:
+    def __init__(self, camp: str):
+        self.dir = camp
+        with open(os.path.join(camp, "campaign.json"), encoding="utf-8") as fh:
+            self.info = json.load(fh)
+        self.plan = read_jsonl(os.path.join(camp, "plan.jsonl"))
+
+    def result_path(self, job_id: str) -> str:
+        return os.path.join(self.dir, "runs", job_id + ".json")
+
+    def done(self) -> set[str]:
+        return {f[:-5] for f in os.listdir(os.path.join(self.dir, "runs")) if f.endswith(".json")}
+
+    def claims(self, launch: str) -> dict[str, dict]:
+        out = {}
+        for f in os.listdir(os.path.join(self.dir, "claims")):
+            jid, _, lid = f.partition(".")
+            if lid == launch:
+                try:
+                    with open(os.path.join(self.dir, "claims", f), encoding="utf-8") as fh:
+                        out[jid] = json.load(fh)
+                except (OSError, ValueError):
+                    out[jid] = {}
+        return out
+
+    def claim(self, job_id: str, launch: str, worker: str) -> bool:
+        path = os.path.join(self.dir, "claims", f"{job_id}.{launch}")
+        try:
+            fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644)
+        except FileExistsError:
+            return False
+        with os.fdopen(fd, "w") as fh:
+            json.dump({"trabalhador": worker, "inicio": now(), "pid": os.getpid()}, fh)
+        return True
+
+    def next_job(self, launch: str, worker_class: str, has_gurobi: bool, worker: str) -> dict | None:
+        done, claimed = self.done(), self.claims(launch)
+        measured_open = any(j["papel"] == "medida" and j["job_id"] not in done for j in self.plan)
+        for j in self.plan:
+            if (j["classe"] != worker_class or (j["gurobi"] and not has_gurobi)
+                    or j["job_id"] in done or j["job_id"] in claimed):
+                continue
+            if j["papel"] == "carga" and not measured_open:
+                continue
+            if self.claim(j["job_id"], launch, worker):
+                return j
+        return None
+
+    def progress(self) -> dict:
+        done = self.done()
+        by = {}
+        for j in self.plan:
+            k = (j["papel"], j["classe"])
+            tot, fin = by.get(k, (0, 0))
+            by[k] = (tot + 1, fin + (j["job_id"] in done))
+        return {f"{p}/{c}": {"total": t, "feitos": f} for (p, c), (t, f) in sorted(by.items())}
+
+    def collect(self) -> list[dict]:
+        """The records of the finished jobs, in plan order."""
+        out = []
+        for j in self.plan:
+            p = self.result_path(j["job_id"])
+            if os.path.exists(p):
+                with open(p, encoding="utf-8") as fh:
+                    out.append(json.load(fh))
+        return out
+
+
+class InstanceCache:
+    """Rebuild each query's integer instance from its register and check its hash."""
+
+    def __init__(self, camp: Campaign, queries: dict[str, dict]):
+        self.camp, self.queries = camp, queries
+        self.registers: dict[str, object] = {}
+        self.profiles: dict[str, object] = {}
+
+    def get(self, qid: str):
+        from . import canonical
+        from .artifacts import load_register
+        from .instance import Payoffs, build_instance
+        if qid in self.profiles:
+            return self.profiles[qid]
+        q = self.queries[qid]
+        if q["registro"] not in self.registers:
+            self.registers[q["registro"]] = load_register(os.path.join(self.camp.info["raiz_registros"],
+                                                                       q["registro"]))
+        r = self.registers[q["registro"]]
+        prof = build_instance(r.prob, r.y, q["representacao"], int(q["D"]), Payoffs(int(q["a"]), int(q["b"]))).profiles
+        path = os.path.join(self.camp.dir, "instances", q["hash_instancia"] + ".bin")
+        tmp = path + f".tmp{os.getpid()}"
+        if canonical.write(prof, tmp) != q["hash_instancia"]:
+            raise RuntimeError(f"rebuilt instance of {qid} differs from the registry")
+        os.replace(tmp, path)
+        if len(self.profiles) > 8:
+            self.profiles.pop(next(iter(self.profiles)))
+        self.profiles[qid] = (prof, path)
+        return self.profiles[qid]
+
+
+def _orphan_record(j: dict, worker: str, last_exit: int | None) -> dict:
+    return {"job_id": j["job_id"], "ordem_plano": j["ordem"], "papel": j["papel"], "metodo": j["metodo"],
+            "query_id": j["query_id"], "semente": j["semente"], "orcamento_s": j["orcamento_s"],
+            "veredito": "INCONCLUSIVO", "T_neg_s": None, "T_qualquer_s": None, "dentro_do_orcamento": False,
+            "falha": "estouro_memoria" if last_exit == 137 else "processo_encerrado",
+            "codigo_saida_processo": last_exit, "trabalhador": worker, "fim": now(),
+            "nucleos": os.environ.get("PINNED_CORES") or None}
+
+
+def run_worker(camp_dir: str, worker: str, worker_class: str, launch: str, use_gurobi: bool,
+               last_exit: int | None = None, wait_license: float = 3600.0) -> int:
+    from . import runner
+    from .dsub import DsubConfig
+    tag = f"worker {worker}"
+    camp = Campaign(camp_dir)
+    queries = {q["query_id"]: q for q in read_jsonl(camp.info["consultas"])}
+    if file_sha256(camp.info["consultas"]) != camp.info["hash_consultas"]:
+        say(tag, "FAIL the query registry changed after the plan was written")
+        return 1
+    # Jobs of this worker left without a record by a previous container of the same launch.
+    done = camp.done()
+    for jid, c in camp.claims(launch).items():
+        if c.get("trabalhador") == worker and jid not in done:
+            j = next(x for x in camp.plan if x["job_id"] == jid)
+            _atomic_json(camp.result_path(jid), _orphan_record(j, worker, last_exit))
+            say(tag, f"{jid} {j['metodo']} closed as INCONCLUSIVO (container ended during the run, "
+                     f"exit code {last_exit})")
+    t0 = time.perf_counter()
+    session, verifier = None, None
+    mine = [j for j in camp.plan if j["classe"] == worker_class]
+    if worker_class == "cronometrada":
+        if use_gurobi and any(j["gurobi"] for j in mine):
+            from .baselines import GurobiSession, LicenseUnavailable
+            try:
+                session = GurobiSession(wait_s=wait_license, log=lambda m: say(tag, m))
+            except LicenseUnavailable as exc:
+                say(tag, f"no Gurobi session within {wait_license:.0f} s ({exc}); taking only jobs without Gurobi")
+        if any(j["metodo"].startswith("D-sub") for j in mine):
+            runner.warm_up()
+            verifier = runner.VerifierProcess()
+    t_inic = time.perf_counter() - t0
+    lic = os.environ.get("GUROBI_LICENSE_NAME") if session else None
+    say(tag, f"start-up {t_inic:.1f} s; class {worker_class}; cores {os.environ.get('PINNED_CORES')}; "
+             f"Gurobi {'session open (' + str(lic) + ')' if session else 'no'}; launch {launch}")
+    cache = InstanceCache(camp, queries)
+    configs = {"D-sub": DsubConfig("BR1"), "D-sub-BR0": DsubConfig("BR0"),
+               "D-sub-sem-poda": DsubConfig("BR0", pair_pruning=False)}
+    count = 0
+    try:
+        while True:
+            j = camp.next_job(launch, worker_class, session is not None, worker)
+            if j is None:
+                break
+            q = queries[j["query_id"]]
+            prof, path = cache.get(j["query_id"])
+            start = now()
+            if j["metodo"] in configs:
+                cert_dir = os.path.join(camp.dir, "certificates")
+                os.makedirs(cert_dir, exist_ok=True)
+                rec = runner.timed_dsub(prof, q, path, camp.info["consultas"], camp.info["hash_consultas"],
+                                        cert_dir, verifier, configs[j["metodo"]], budget=j["orcamento_s"],
+                                        order=j["ordem"], t_inic=t_inic)
+                rec["metodo"] = j["metodo"]
+            elif j["metodo"] == "E0":
+                from .evaluate import enumerate_all
+                e = enumerate_all(prof, time_limit=j["orcamento_s"])
+                rec = {"metodo": "E0", "query_id": j["query_id"],
+                       "U_estrela": None if e.optimum is None else int(e.optimum.value),
+                       "completa": bool(e.completed), "selecoes_avaliadas": int(e.selections),
+                       "t_enumeracao_s": e.seconds, "veredito": None}
+                rec.update(runner.provenance())
+            else:
+                rec = runner.timed_solver(j["metodo"], prof, q, camp.info["hash_consultas"], j["semente"],
+                                          j["orcamento_s"], session, j["ordem"], t_inic)
+            rec.update({"job_id": j["job_id"], "ordem_plano": j["ordem"], "papel": j["papel"],
+                        "trabalhador": worker, "licenca": lic if j["gurobi"] else None,
+                        "inicio": start, "fim": now(), "lancamento": launch,
+                        "orcamento_s": j["orcamento_s"]})
+            _atomic_json(camp.result_path(j["job_id"]), rec)
+            count += 1
+            say(tag, f"{j['job_id']} {j['papel']} {j['metodo']} seed={j['semente']} {q['rotulos'][0]}: "
+                     f"{rec.get('veredito')} T-={rec.get('T_neg_s')} failure={rec.get('falha')}")
+    finally:
+        if verifier is not None:
+            verifier.close()
+        if session is not None:
+            session.close()
+    say(tag, f"done: {count} job(s) in this container; campaign progress {json.dumps(camp.progress())}")
+    return 0
+
+
+# ---------------------------------------------------------------- noise measurement (Section 9.5)
+
+def run_seconds(r: dict) -> float | None:
+    """Time to a verdict, as compared by the noise measurement: for the D-sub
+    preparation, search, writing and verification; for a solver preparation
+    and search. None when the run reached no verdict."""
+    if r.get("veredito") not in ("GO", "NO-GO"):
+        return None
+    return sum(r.get(k) or 0.0 for k in ("t_preparo_s", "t_busca_s", "t_escrita_s", "t_verificacao_s"))
+
+
+def noise_sample(probe_runs: list[dict], seed: int, size: int = 30, methods=("D-sub", "S1"),
+                 lo: float = 10.0, hi: float = 300.0) -> tuple[list[dict], dict]:
+    """Draw the runs of the noise measurement: half of each method among the
+    probe runs that took between lo and hi seconds; a method with too few runs
+    gives all of them and the rest comes from the other runs in range (other
+    candidates included), drawn with the same seed."""
+    rng = np.random.default_rng(seed)
+    eligible = [r for r in probe_runs if r.get("papel") == "medida" and run_seconds(r) is not None
+                and lo <= run_seconds(r) <= hi]
+    eligible.sort(key=lambda r: r["job_id"])
+    per = size // len(methods)
+    chosen: list[dict] = []
+    for m in methods:
+        pool = [r for r in eligible if r["metodo"] == m]
+        idx = rng.permutation(len(pool))[:per]
+        chosen += [pool[int(i)] for i in sorted(idx)]
+    if len(chosen) < size:
+        ids = {r["job_id"] for r in chosen}
+        rest = [r for r in eligible if r["job_id"] not in ids]
+        idx = rng.permutation(len(rest))[:size - len(chosen)]
+        chosen += [rest[int(i)] for i in sorted(idx)]
+    info = {"semente_amostra": seed, "elegiveis": len(eligible), "amostra": len(chosen),
+            "por_metodo": {m: sum(r["metodo"] == m for r in chosen) for m in sorted({r["metodo"] for r in chosen})},
+            "faixa_s": [lo, hi]}
+    return chosen, info
+
+
+def noise_report(probe_runs: list[dict], loaded_runs: list[dict], max_ratio: float = 1.05) -> dict:
+    """Ratio loaded/solo per measured run; criterion: median ratio <= max_ratio
+    and no verdict changed."""
+    solo = {(r["metodo"], r["query_id"], r["semente"]): r for r in probe_runs if r.get("papel") == "medida"}
+    rows, changed = [], 0
+    for r in loaded_runs:
+        if r.get("papel") != "medida":
+            continue
+        s = solo.get((r["metodo"], r["query_id"], r["semente"]))
+        if s is None:
+            continue
+        ts, tl = run_seconds(s), run_seconds(r)
+        swap = s.get("veredito") != r.get("veredito")
+        changed += swap
+        rows.append({"metodo": r["metodo"], "query_id": r["query_id"], "semente": r["semente"],
+                     "t_sozinha_s": ts, "t_carga_s": tl, "razao": (tl / ts) if (ts and tl) else None,
+                     "veredito_sozinha": s.get("veredito"), "veredito_carga": r.get("veredito"),
+                     "veredito_trocado": swap, "nucleos": r.get("nucleos")})
+    ratios = sorted(x["razao"] for x in rows if x["razao"] is not None)
+    med = None
+    if ratios:
+        n = len(ratios)
+        med = ratios[n // 2] if n % 2 else (ratios[n // 2 - 1] + ratios[n // 2]) / 2
+    ok = med is not None and med <= max_ratio and changed == 0
+    return {"execucoes": len(rows), "razao_mediana": med, "razao_min": ratios[0] if ratios else None,
+            "razao_max": ratios[-1] if ratios else None, "vereditos_trocados": changed,
+            "criterio": f"median ratio <= {max_ratio} and no verdict changed", "aprovado": ok, "linhas": rows}

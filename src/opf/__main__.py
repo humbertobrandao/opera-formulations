@@ -40,6 +40,16 @@
                                            open a Gurobi session, solve a model above the size-limited
                                            license, hold the session; run six at once to check that the
                                            license accepts six simultaneous sessions
+    python -m opf campaign-plan --out DIR --queries FILE --root DIR --order-seed N [--methods D-sub,S1]
+                                           a campaign: every open query with every method, order drawn
+    python -m opf worker --campaign DIR --name W --class cronometrada|nao_cronometrada --launch L
+                                           long-lived worker of a campaign (tools/campaign.py starts it)
+    python -m opf campaign-collect --campaign DIR
+                                           records of a campaign in plan order, with a verdict summary
+    python -m opf noise-plan --probe DIR --out-b DIR --out-c DIR --sample-seed N --order-seed N
+                                           noise sample (Section 9.5) and the two loaded campaigns
+    python -m opf noise-report --probe DIR --loaded DIR
+                                           loaded/alone time ratios and the noise criterion
 
 Exit code 0 means success; 1 means a check failed or a requested back end is missing.
 """
@@ -47,6 +57,7 @@ Exit code 0 means success; 1 means a check failed or a requested back end is mis
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import platform
 import sys
@@ -414,6 +425,100 @@ def cmd_gurobi_probe(args) -> int:
     return 0 if ok else 1
 
 
+def cmd_campaign_plan(args) -> int:
+    from . import campaign
+    methods = [m.strip() for m in args.methods.split(",") if m.strip()]
+    seeds = [int(x) for x in args.seeds.split(",")]
+    jobs = campaign.open_query_jobs(args.queries, methods, seeds, args.budget)
+    if not jobs:
+        say("campaign-plan", "FAIL the registry has no open query")
+        return 1
+    info = campaign.write_plan(args.out, args.queries, args.root, jobs, args.order_seed,
+                               meta={"tipo": args.kind, "metodos": methods, "sementes": seeds})
+    say("campaign-plan", f"{len(jobs)} job(s) written to {args.out} (order seed {args.order_seed}; "
+                         f"queries sha256 {info['hash_consultas'][:12]}...)")
+    return 0
+
+
+def cmd_worker(args) -> int:
+    from . import campaign
+    return campaign.run_worker(args.campaign, args.name, args.cls, args.launch, args.gurobi,
+                               args.last_exit, args.wait_license)
+
+
+def cmd_campaign_collect(args) -> int:
+    from . import campaign
+    camp = campaign.Campaign(args.campaign)
+    runs = camp.collect()
+    out = os.path.join(args.campaign, "runs_coletados.jsonl")
+    with open(out + ".tmp", "w", encoding="utf-8") as fh:
+        for r in runs:
+            fh.write(json.dumps(r, sort_keys=True, ensure_ascii=True) + "\n")
+    os.replace(out + ".tmp", out)
+    prog = camp.progress()
+    say("campaign-collect", f"{len(runs)} record(s) of {len(camp.plan)} job(s) in {out}; {json.dumps(prog)}")
+    verdicts = {}
+    for r in runs:
+        k = (r.get("metodo"), r.get("veredito"), r.get("falha"))
+        verdicts[k] = verdicts.get(k, 0) + 1
+    for (m, v, f), c in sorted(verdicts.items(), key=lambda x: tuple(str(y) for y in x[0])):
+        say("campaign-collect", f"  {m}: {v} failure={f} x{c}")
+    return 0
+
+
+def cmd_noise_plan(args) -> int:
+    from . import campaign
+    tag = "noise-plan"
+    probe = campaign.Campaign(args.probe)
+    runs = probe.collect()
+    if len(runs) < len(probe.plan):
+        say(tag, f"FAIL the probe campaign is not finished ({len(runs)} of {len(probe.plan)} jobs)")
+        return 1
+    chosen, info = campaign.noise_sample(runs, args.sample_seed, args.size)
+    say(tag, f"eligible runs (10 s to 300 s): {info['elegiveis']}; sample {info['amostra']} {info['por_metodo']}")
+    if info["amostra"] < args.size:
+        say(tag, f"WARNING fewer than {args.size} eligible runs: all are used; probe another candidate to complete")
+    measured = [campaign.job(r["metodo"], r["query_id"], r["semente"], args.budget) for r in chosen]
+    pool = [j for j in probe.plan if j["papel"] == "medida"]
+    load = [campaign.job(pool[k % len(pool)]["metodo"], pool[k % len(pool)]["query_id"],
+                         pool[k % len(pool)]["semente"], args.load_budget, papel="carga")
+            for k in range(args.load_count)]
+    qids = sorted({j["query_id"] for j in pool})
+    untimed = [campaign.job("E0", qids[k % len(qids)], 0, args.untimed_budget, papel="carga")
+               for k in range(args.untimed_load)]
+    meta = {"tipo": "ruido", "sonda": probe.info["nome"], "amostra": info}
+    q, root = probe.info["consultas"], probe.info["raiz_registros"]
+    campaign.write_plan(args.out_b, q, root, measured, args.order_seed, load,
+                        dict(meta, versao="nucleos_de_eficiencia_parados"))
+    campaign.write_plan(args.out_c, q, root, measured, args.order_seed, load + untimed,
+                        dict(meta, versao="nucleos_de_eficiencia_ocupados"))
+    say(tag, f"written {args.out_b} (6 timed workers, efficiency cores idle) and {args.out_c} "
+             f"(plus untimed load on the efficiency cores): {len(measured)} measured run(s), "
+             f"{len(load)} timed load job(s), {len(untimed)} untimed load job(s)")
+    return 0
+
+
+def cmd_noise_report(args) -> int:
+    from . import campaign
+    tag = "noise-report"
+    probe, loaded = campaign.Campaign(args.probe), campaign.Campaign(args.loaded)
+    rep = campaign.noise_report(probe.collect(), loaded.collect(), args.max_ratio)
+    rep["versao"] = loaded.info.get("versao")
+    out = os.path.join(args.loaded, "ruido.json")
+    with open(out + ".tmp", "w", encoding="utf-8") as fh:
+        json.dump(rep, fh, indent=1, sort_keys=True)
+    os.replace(out + ".tmp", out)
+    for row in sorted(rep["linhas"], key=lambda r: (r["metodo"], r["query_id"])):
+        say(tag, f"  {row['metodo']:<7} {row['query_id']} alone={row['t_sozinha_s']} loaded={row['t_carga_s']} "
+                 f"ratio={None if row['razao'] is None else round(row['razao'], 3)} "
+                 f"verdict {row['veredito_sozinha']}->{row['veredito_carga']} cores={row['nucleos']}")
+    med = rep["razao_mediana"]
+    say(tag, f"{rep['versao']}: {rep['execucoes']} run(s); median ratio "
+             f"{None if med is None else round(med, 4)}; verdicts changed {rep['vereditos_trocados']}; "
+             f"{rep['criterio']}: {'PASS' if rep['aprovado'] else 'FAIL'}")
+    return 0 if rep["aprovado"] else 1
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="opf", description="opera-formulations command line")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -478,12 +583,49 @@ def main(argv: list[str] | None = None) -> int:
                    help="seconds to wait for a free Gurobi license session before giving up")
     p = sub.add_parser("gurobi-probe", help="open and hold one Gurobi session")
     p.add_argument("--hold", type=float, default=20.0)
+    p = sub.add_parser("campaign-plan", help="plan a campaign: every open query with every method, order drawn")
+    p.add_argument("--out", required=True)
+    p.add_argument("--queries", required=True)
+    p.add_argument("--root", required=True)
+    p.add_argument("--methods", default="D-sub,S1")
+    p.add_argument("--seeds", default="0")
+    p.add_argument("--budget", type=float, default=600.0)
+    p.add_argument("--order-seed", type=int, required=True)
+    p.add_argument("--kind", default="campanha")
+    p = sub.add_parser("worker", help="long-lived worker of a campaign (started by tools/campaign.py)")
+    p.add_argument("--campaign", required=True)
+    p.add_argument("--name", required=True)
+    p.add_argument("--class", dest="cls", choices=["cronometrada", "nao_cronometrada"], required=True)
+    p.add_argument("--launch", required=True)
+    p.add_argument("--gurobi", action="store_true")
+    p.add_argument("--last-exit", type=int, default=None)
+    p.add_argument("--wait-license", type=float, default=3600.0)
+    p = sub.add_parser("campaign-collect", help="gather the records of a campaign in plan order")
+    p.add_argument("--campaign", required=True)
+    p = sub.add_parser("noise-plan", help="draw the noise sample from a probe campaign and plan the loaded runs")
+    p.add_argument("--probe", required=True)
+    p.add_argument("--out-b", required=True)
+    p.add_argument("--out-c", required=True)
+    p.add_argument("--sample-seed", type=int, required=True)
+    p.add_argument("--order-seed", type=int, required=True)
+    p.add_argument("--size", type=int, default=30)
+    p.add_argument("--budget", type=float, default=600.0)
+    p.add_argument("--load-budget", type=float, default=120.0)
+    p.add_argument("--load-count", type=int, default=60)
+    p.add_argument("--untimed-load", type=int, default=80)
+    p.add_argument("--untimed-budget", type=float, default=300.0)
+    p = sub.add_parser("noise-report", help="ratios loaded/alone of the noise measurement")
+    p.add_argument("--probe", required=True)
+    p.add_argument("--loaded", required=True)
+    p.add_argument("--max-ratio", type=float, default=1.05)
     args = parser.parse_args(argv)
     return {"env": cmd_env, "smoke": cmd_smoke, "check-matrices": cmd_check_matrices,
             "check-reference": cmd_check_reference, "instance": cmd_instance,
             "primal": cmd_primal, "screen-archive": cmd_screen_archive,
             "dsub-archive": cmd_dsub_archive, "solvers-archive": cmd_solvers_archive,
-            "gurobi-probe": cmd_gurobi_probe}[args.command](args)
+            "gurobi-probe": cmd_gurobi_probe, "campaign-plan": cmd_campaign_plan, "worker": cmd_worker,
+            "campaign-collect": cmd_campaign_collect, "noise-plan": cmd_noise_plan,
+            "noise-report": cmd_noise_report}[args.command](args)
 
 
 if __name__ == "__main__":
