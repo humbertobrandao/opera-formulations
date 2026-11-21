@@ -1,5 +1,5 @@
 """Comparators S0, S1 (two configurations), M-max and CP-SAT give the verdict of
-the enumeration (test 17, part of delivery 5 that does not depend on T3 and T4).
+the enumeration (test 17).
 
 Gurobi tests run in the gurobi image with the size-limited license, which these
 sizes respect; CP-SAT tests run in both images.
@@ -52,7 +52,7 @@ def check(method, prof, K, expected, session=None, seed=0):
     return r
 
 
-@pytest.mark.parametrize("method", ["S0", "S1", "S1-agressivo", "M-max"])
+@pytest.mark.parametrize("method", ["S0", "S1", "S1-agressivo", "M-max", "P3", "P3+"])
 def test_17_gurobi_comparators_match_enumeration(method, session):
     for prof in instances(171):
         u = enumerate_all(prof).optimum.value

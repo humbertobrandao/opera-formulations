@@ -1,4 +1,5 @@
-"""Comparators with a solver (specification Section 8): S0, S1, M-max and CP-SAT.
+"""Comparators with a solver (specification Section 8): S0, S1, M-max, P3, P3+
+and CP-SAT (P3 and P3+ are in opf.p3).
 
 Common rules (Section 8.1): the same query and K as the registry; one thread;
 integrality and feasibility tolerances 1e-9; a recorded seed. Every GO is
@@ -40,7 +41,7 @@ from .evaluate import Rule, evaluate, utility
 from .instance import Profiles
 
 TOL = 1e-9
-METHODS = ("S0", "S1", "S1-agressivo", "M-max", "CP-SAT")
+METHODS = ("S0", "S1", "S1-agressivo", "M-max", "P3", "P3+", "CP-SAT")
 
 
 @dataclass
@@ -303,8 +304,11 @@ def solve(method: str, prof: Profiles, K: int, witness: Rule | None, seed: int =
           session: GurobiSession | None = None) -> SolverResult:
     if method == "CP-SAT":
         return solve_cpsat(prof, K, witness, seed, budget)
-    if method in ("S0", "S1", "S1-agressivo", "M-max"):
+    if method in ("S0", "S1", "S1-agressivo", "M-max", "P3", "P3+"):
         if session is None:
             raise ValueError("a Gurobi session is needed")
+        if method in ("P3", "P3+"):
+            from .p3 import solve_p3
+            return solve_p3(session, prof, K, witness, seed, budget, plus=method == "P3+")
         return solve_gurobi(session, method, prof, K, witness, seed, budget)
     raise ValueError(f"unknown method {method}")
