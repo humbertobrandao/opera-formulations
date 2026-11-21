@@ -49,7 +49,7 @@ import numpy as np
 from .log import say
 from .registry import file_sha256, read_jsonl
 
-GUROBI_METHODS = {"S0", "S1", "S1-agressivo", "M-max"}
+GUROBI_METHODS = {"S0", "S1", "S1-agressivo", "M-max", "P3", "P3+"}
 TIMED_METHODS = GUROBI_METHODS | {"D-sub", "D-sub-BR0", "D-sub-sem-poda", "CP-SAT"}
 UNTIMED_METHODS = {"E0"}
 
@@ -251,6 +251,9 @@ def run_worker(camp_dir: str, worker: str, worker_class: str, launch: str, use_g
                 session = GurobiSession(wait_s=wait_license, log=lambda m: say(tag, m))
             except LicenseUnavailable as exc:
                 say(tag, f"no Gurobi session within {wait_license:.0f} s ({exc}); taking only jobs without Gurobi")
+        if any(j["metodo"] in ("P3", "P3+") for j in mine):
+            from . import p3
+            p3.warm_up()
         if any(j["metodo"].startswith("D-sub") for j in mine):
             runner.warm_up()
             verifier = runner.VerifierProcess()

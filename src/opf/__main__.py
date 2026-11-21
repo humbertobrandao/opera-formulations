@@ -365,6 +365,9 @@ def cmd_solvers_archive(args) -> int:
         except LicenseUnavailable as exc:
             say(tag, f"FAIL no Gurobi license session within {args.wait_license:.0f} s: {exc}")
             return 1
+    if any(m in ("P3", "P3+") for m in methods):
+        from . import p3
+        p3.warm_up()
     t_inic = _time.perf_counter() - t0
     say(tag, f"{len(queries)} open quer(ies); methods {methods}; seeds {seeds}; budget {args.time_limit} s; "
              f"start-up {t_inic:.2f} s" + (f" (Gurobi {session.version})" if session else ""))
@@ -576,7 +579,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--root", required=True)
     p.add_argument("--queries", required=True)
     p.add_argument("--out", required=True)
-    p.add_argument("--methods", default="S0,S1,S1-agressivo,M-max,CP-SAT")
+    p.add_argument("--methods", default="S0,S1,S1-agressivo,M-max,P3,P3+,CP-SAT")
     p.add_argument("--seeds", default="0,1,2")
     p.add_argument("--time-limit", type=float, default=600.0)
     p.add_argument("--wait-license", type=float, default=3600.0,
