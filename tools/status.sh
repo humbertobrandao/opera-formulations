@@ -18,6 +18,9 @@ else
   echo "(still running: wait, then call tools/status.sh again)"
 fi
 echo
+echo "== campaigns (jobs with a record / planned)"
+python3 tools/campaign.py progress 2>/dev/null || echo "no campaign yet"
+echo
 echo "== newest logs in results/logs (last line of each)"
 ls -t results/logs/*.log 2>/dev/null | head -n "$N" | while read -r f; do
   printf '%s  [%s]\n    %s\n' "$(basename "$f")" "$(date -r "$f" '+%d/%m %H:%M')" "$(tail -n 1 "$f")"

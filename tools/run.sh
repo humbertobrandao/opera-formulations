@@ -33,6 +33,9 @@ RUN_AS="$(id -u):$(id -g)"
 # Attach a terminal only when there is one; under nohup or a scheduler there is none.
 TTY=()
 if [ -t 0 ] && [ -t 1 ]; then TTY=(-it); fi
+# Named containers (tools/campaign.py) can be stopped by name.
+NAME=()
+if [ -n "${CONTAINER_NAME:-}" ]; then NAME=(--name "$CONTAINER_NAME"); fi
 # Gurobi license: the WLS file stays on the host and is mounted read-only. It is
 # never copied into the image, the repository or any log.
 LICENSE_MOUNT=()
@@ -42,10 +45,11 @@ if [[ "$IMAGE" == *gurobi* ]]; then
     echo "run.sh: Gurobi license not readable at $GUROBI_LICENSE (set GUROBI_LICENSE)" >&2
     exit 2
   fi
-  LICENSE_MOUNT=(-v "$GUROBI_LICENSE:/opt/gurobi/gurobi.lic:ro" -e GRB_LICENSE_FILE=/opt/gurobi/gurobi.lic)
+  LICENSE_MOUNT=(-v "$GUROBI_LICENSE:/opt/gurobi/gurobi.lic:ro" -e GRB_LICENSE_FILE=/opt/gurobi/gurobi.lic
+                 -e GUROBI_LICENSE_NAME="$(basename "$GUROBI_LICENSE")")
 fi
 mkdir -p data results results/logs
-exec docker run --rm --user "$RUN_AS" "${TTY[@]}" "${CPUSET[@]}" "${LICENSE_MOUNT[@]}" \
+exec docker run --rm --user "$RUN_AS" "${NAME[@]}" "${TTY[@]}" "${CPUSET[@]}" "${LICENSE_MOUNT[@]}" \
   --memory "$MEMORY_LIMIT" --memory-swap "$MEMORY_LIMIT" \
   -e GIT_COMMIT="$GIT_COMMIT" -e GIT_DIRTY="$GIT_DIRTY" -e IMAGE_NAME="$IMAGE" -e IMAGE_ID="$IMAGE_ID" \
   -e HOST_NAME="$(hostname)" -e PINNED_CORES="${PINNED_CORES:-}" -e MEMORY_LIMIT="$MEMORY_LIMIT" -e HOME=/tmp \
