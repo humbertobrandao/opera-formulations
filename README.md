@@ -30,6 +30,8 @@ with certificates and the verifier, the comparators, and the pilot.
 ```
 docker/Dockerfile          images: highs (record) and gurobi (comparators)
 tools/run.sh               single entry point; every command runs inside an image
+tools/campaign.py          campaign supervisor on the host: long-lived workers pinned to cores
+tools/status.sh            is anything still running, campaign progress, last log lines
 tools/repo_check.py        compliance checker (run before and after each campaign)
 tools/repo_check_selftest.py
 src/opf/                   package (python -m opf ...)
@@ -65,6 +67,18 @@ IMAGE=opera-formulations:gurobi nohup tools/run.sh smoke --size both > results/l
 tail -f results/logs/smoke-highs.log
 ```
 
+Campaigns (many timed runs) are planned inside the image and run by the
+supervisor, which keeps one long-lived worker container per core:
+
+```
+tools/run.sh campaign-plan --out results/campaigns/NAME --queries FILE --root DIR --order-seed N
+nohup python3 tools/campaign.py launch NAME --timed 6 --untimed 0 > results/logs/NAME.log 2>&1 &
+tools/status.sh
+```
+
+A stopped or interrupted campaign resumes with the same launch command; runs
+with a record are never repeated.
+
 The large smoke instance has 2,500 variables, more than the size-limited
 Gurobi license accepts, so a PASS there also shows that the full license is
 active.
@@ -75,8 +89,10 @@ active.
 - Timed runs: at most six at a time, each pinned to the two logical CPUs of one
   physical performance core (`PINNED_CORES=0,1`, pairs from `lscpu -e`), never
   on efficiency cores, with the same memory cap for every method
-  (`MEMORY_LIMIT`, 8 GB by default). No other campaign runs on the machine
-  meanwhile.
+  (`MEMORY_LIMIT`, 8 GB by default). At most two Gurobi sessions per license;
+  each Gurobi worker opens its session once and reuses it. Efficiency cores
+  take only untimed work, and only while the noise measurement shows no effect
+  on the timed runs.
 - Query screening is deterministic (budgets in evaluations, not seconds), so
   the set of open queries does not depend on the machine load.
 - Results are committed and pushed right after each run. Each campaign branch
