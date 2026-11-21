@@ -141,3 +141,37 @@ def timed_dsub(prof, query: dict, instance_path: str, queries_path: str, hash_co
         rec["bytes_certificado_comprimido"] = os.path.getsize(cert + ".zst")
         os.remove(cert)
     return rec
+
+
+def timed_solver(method: str, prof, query: dict, hash_consultas: str, seed: int, budget: float = 600.0,
+                 session=None, order: int = 0, t_inic: float = 0.0) -> dict:
+    """One timed comparator run on an open query; returns the runs.jsonl record.
+    T- = t_preparo + t_busca when the solver reports NO-GO (guarantee 'reportado')."""
+    from . import baselines
+    qid, K = query["query_id"], int(query["K"])
+    w = query["testemunha_W2"]
+    witness = Rule(tuple(w["x"]), int(w["t"]), int(query["L0"]))
+    stamp = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
+    run_id = hashlib.sha256(f"{qid}|{method}|{seed}|{stamp}".encode()).hexdigest()[:16]
+    r = baselines.solve(method, prof, K, witness, seed=seed, budget=budget, session=session)
+    total = r.t_preparo_s + r.t_busca_s
+    if method == "CP-SAT":
+        import ortools
+        version = "ortools " + ortools.__version__
+    else:
+        version = "gurobi " + session.version
+    rec = {"run_id": run_id, "query_id": qid, "hash_consultas": hash_consultas, "metodo": method,
+           "configuracao": method, "semente": seed, "ordem_execucao": order, "veredito": r.verdict,
+           "garantia": "reportado" if r.verdict == "NO-GO" else None, "falha": r.failure,
+           "t_inic_s": t_inic, "t_preparo_s": r.t_preparo_s, "t_busca_s": r.t_busca_s,
+           "t_escrita_s": None, "t_verificacao_s": None,
+           "T_neg_s": total if r.verdict == "NO-GO" else None,
+           "dentro_do_orcamento": bool(r.verdict == "NO-GO" and total <= budget),
+           "T_qualquer_s": total if r.verdict in ("GO", "NO-GO") else None, "orcamento_s": budget,
+           "nos": r.nodes, "status_solver": r.status, "limite_final": r.bound,
+           "start_passado": r.start_passed, "start_aceito": r.start_accepted,
+           "regra_GO": None if r.rule is None else {"x": list(r.rule.x), "t": r.rule.t, "V": r.rule.value},
+           "extra": r.extra, "versao_solver": version, "data_hora": stamp,
+           "memoria_pico_mb": resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024.0}
+    rec.update(provenance())
+    return rec

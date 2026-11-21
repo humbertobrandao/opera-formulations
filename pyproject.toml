@@ -21,6 +21,7 @@ dependencies = [
   "scipy>=1.15,<1.18",
   "highspy>=1.12,<1.13",
   "numba>=0.68,<0.69",
+  "ortools>=9.15,<9.16",
   "pyyaml>=6.0,<7",
   "zstandard>=0.25,<0.26",
 ]

@@ -192,3 +192,23 @@ def test_dsub_archive_command_records_verified_runs(tmp_path):
         if r["veredito"] == "NO-GO":
             assert r["status_verificador"] == "VALIDO" and r["garantia"] == "prova_conferida"
             assert os.path.exists(tmp_path / "out" / "certificates" / (r["run_id"] + ".jsonl.zst"))
+
+
+def test_solvers_archive_command_runs_cpsat(tmp_path):
+    make_archive(str(tmp_path / "arc"))
+    q = tmp_path / "queries.jsonl"
+    out = subprocess.run([sys.executable, "-m", "opf", "screen-archive", "--root", str(tmp_path / "arc"),
+                          "--out", str(q), "--D", "100", "--margin", "1/20", "--w2-budget", "500"],
+                         capture_output=True, text=True)
+    assert out.returncode == 0, out.stdout + out.stderr
+    run = subprocess.run([sys.executable, "-m", "opf", "solvers-archive", "--root", str(tmp_path / "arc"),
+                          "--queries", str(q), "--out", str(tmp_path / "out"), "--methods", "CP-SAT",
+                          "--seeds", "0,1", "--time-limit", "60"], capture_output=True, text=True)
+    assert run.returncode == 0, run.stdout + run.stderr
+    runs = [json.loads(l) for l in (tmp_path / "out" / "runs.jsonl").read_text().splitlines()]
+    opened = [json.loads(l) for l in q.read_text().splitlines() if json.loads(l)["classe_inicial"] == "aberta"]
+    assert len(runs) == 2 * len(opened) and len(opened) >= 2
+    for r in runs:
+        assert r["metodo"] == "CP-SAT" and r["veredito"] in ("GO", "NO-GO", "INCONCLUSIVO")
+        if r["veredito"] == "NO-GO":
+            assert r["garantia"] == "reportado"
