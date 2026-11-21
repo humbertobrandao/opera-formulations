@@ -189,3 +189,26 @@ def test_a_worker_without_license_leaves_gurobi_jobs(tmp_path):
     assert out.returncode == 0, out.stdout + out.stderr
     runs = campaign.Campaign(camp).collect()
     assert runs and all(r["metodo"] == "CP-SAT" for r in runs)
+
+
+def test_supervisor_waits_for_the_sessions_of_the_previous_campaign(tmp_path):
+    import shutil
+    import time
+    q, root = registry(tmp_path)
+    repo = tmp_path / "repo"
+    (repo / "tools").mkdir(parents=True)
+    shutil.copy(os.path.join(os.path.dirname(__file__), "..", "tools", "campaign.py"), repo / "tools")
+    (repo / "tools" / "run.sh").write_text("#!/usr/bin/env bash\nexit 0\n")
+    os.chmod(repo / "tools" / "run.sh", 0o755)
+    (repo / "results" / "logs").mkdir(parents=True)
+    campaign.write_plan(str(repo / "results" / "campaigns" / "w"), q, root,
+                        campaign.open_query_jobs(q, ["S1"], [0], 30), order_seed=1)
+    (repo / "results" / "campaigns" / ".gurobi_sessions_closed").write_text(f"{time.time():.0f}\n")
+    lic = tmp_path / "home" / ".gurobi"
+    lic.mkdir(parents=True)
+    (lic / "x.lic").write_text("dummy\n")
+    env = dict(os.environ, HOME=str(tmp_path / "home"), OPF_GUROBI_RESTART_DELAY="3")
+    out = subprocess.run([sys.executable, str(repo / "tools" / "campaign.py"), "launch", "w", "--timed", "1",
+                          "--licenses", "x.lic"], capture_output=True, text=True, env=env, timeout=120)
+    assert out.returncode == 0, out.stdout + out.stderr
+    assert "waiting" in out.stdout and "Gurobi sessions of the previous campaign" in out.stdout

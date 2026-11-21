@@ -19,7 +19,8 @@ long-lived worker container per slot through tools/run.sh and keeps it alive:
 A worker that ends with an error is started again: at once without Gurobi,
 after 8 minutes with Gurobi, because the WLS session of a dead process keeps
 counting for about 5 to 7 minutes and the license must never go above its
-baseline. Nobody has to watch it: when every worker has finished, the
+baseline. For the same reason a launch with Gurobi workers waits until 8
+minutes have passed since the previous campaign closed its sessions. Nobody has to watch it: when every worker has finished, the
 supervisor gathers the records and writes 'campaign NAME finished'.
 """
 
@@ -112,6 +113,16 @@ def launch(args):
     m_done, m_tot, a_done, a_tot = progress_of(name)
     say(f"campaign {name}: launch {run_id}; {len(workers)} worker(s); measured jobs done {m_done}/{m_tot}, "
         f"all jobs {a_done}/{a_tot}")
+    stamp_file = os.path.join(REPO, "results", "campaigns", ".gurobi_sessions_closed")
+    if any(w.license for w in workers) and os.path.exists(stamp_file):
+        # Sessions of the previous campaign still count for a while after their
+        # processes end; wait until they have expired before opening new ones.
+        with open(stamp_file) as fh:
+            closed = float(fh.read().strip() or 0)
+        wait = closed + GUROBI_RESTART_DELAY - time.time()
+        if wait > 0:
+            say(f"waiting {wait:.0f} s for the Gurobi sessions of the previous campaign to expire")
+            time.sleep(wait)
     for w in workers:
         w.start()
     last_report = time.time()
@@ -148,6 +159,9 @@ def launch(args):
             m_done, m_tot, a_done, a_tot = progress_of(name)
             say(f"progress: measured {m_done}/{m_tot}, all jobs {a_done}/{a_tot}")
             last_report = time.time()
+    if any(w.license for w in workers):
+        with open(stamp_file, "w") as fh:
+            fh.write(f"{time.time():.0f}\n")
     subprocess.run([os.path.join(REPO, "tools", "run.sh"), "campaign-collect", "--campaign",
                     f"results/campaigns/{name}"], cwd=REPO, env=dict(os.environ, IMAGE="opera-formulations:highs"))
     m_done, m_tot, a_done, a_tot = progress_of(name)
