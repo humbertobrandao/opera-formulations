@@ -56,6 +56,12 @@
                                            train one pool cell
     python -m opf pools-plan --out DIR --order-seed N [--datasets a,b] [--seeds 0,1,2] [--kinds arvores]
                                            pool cells as an untimed campaign (efficiency cores)
+    python -m opf pilot-calibrate [--pools data/pools] [--out results/pilot/w2_calibracao.json]
+                                           W2 budget per m: evaluations in 60 s on Taiwan, median, run alone
+    python -m opf pilot-screen-plan --out DIR --order-seed N
+                                           the screening of the 162 pilot cells as an untimed campaign
+    python -m opf pilot-registry --campaign DIR [--out results/pilot/queries.jsonl]
+                                           the pilot query registry (write once) from the screening campaign
     python -m opf pools-gate --archive DIR [--pools data/pools]
                                            gate of delivery 1b: retrained quantized P identical to the archive
 
@@ -604,6 +610,64 @@ def cmd_pools_gate(args) -> int:
     return 0 if ok else 1
 
 
+def cmd_pilot_calibrate(args) -> int:
+    from . import pilot
+    tag = "pilot-calibrate"
+    if os.path.exists(args.out):
+        say(tag, f"FAIL {args.out} exists; the calibration is frozen once")
+        return 1
+    ms = [int(x) for x in args.ms.split(",")]
+    from . import primal
+    primal.run(pilot.cell_instance(pilot.load_pool(args.pools, "taiwan", 0), "P", 20, 5)[0].profiles, budget=50)
+    out = {"segundos_alvo": args.seconds, "base": "taiwan", "por_m": {}}
+    for m in ms:
+        r = pilot.calibrate(args.pools, m, seconds=args.seconds, log=lambda s_: say(tag, s_))
+        out["por_m"][str(m)] = r
+        say(tag, f"m={m}: W2 budget (median of {len(r['instancias'])} Taiwan instances) = {r['orcamento_W2']} evaluations")
+    os.makedirs(os.path.dirname(args.out) or ".", exist_ok=True)
+    with open(args.out, "x", encoding="utf-8") as fh:
+        json.dump(out, fh, indent=1, sort_keys=True)
+    say(tag, "budgets " + json.dumps({m: out["por_m"][m]["orcamento_W2"] for m in out["por_m"]}) + f" written to {args.out}")
+    return 0
+
+
+def cmd_pilot_screen_plan(args) -> int:
+    from . import campaign, pilot
+    with open(args.calibration, encoding="utf-8") as fh:
+        cal = json.load(fh)
+    budgets = {int(m): int(v["orcamento_W2"]) for m, v in cal["por_m"].items()}
+    jobs = [campaign.job("SCREEN", pilot.label(c), 0, 0.0, extra={"celula": c, "orcamento_W2": budgets[c["m"]]})
+            for c in pilot.cells()]
+    campaign.write_plan(args.out, None, ".", jobs, args.order_seed,
+                        meta={"tipo": "triagem_piloto", "orcamentos_W2": budgets})
+    say("pilot-screen-plan", f"{len(jobs)} cell(s) written to {args.out}; W2 budgets {budgets}")
+    return 0
+
+
+def cmd_pilot_registry(args) -> int:
+    from . import campaign
+    from .registry import QueryRegistry
+    tag = "pilot-registry"
+    camp = campaign.Campaign(args.campaign)
+    runs = camp.collect()
+    if len(runs) < len(camp.plan):
+        say(tag, f"FAIL the screening is not finished ({len(runs)} of {len(camp.plan)} cells)")
+        return 1
+    reg = QueryRegistry()
+    for r in sorted(runs, key=lambda r: r["ordem_plano"]):
+        reg.add(r["consulta"])
+    h = reg.write(args.out)
+    counts = {}
+    for q in reg.queries.values():
+        k = (q["base"], q["representacao"], q["classe_inicial"])
+        counts[k] = counts.get(k, 0) + q["peso"]
+    for (b, rep, cls), n in sorted(counts.items()):
+        say(tag, f"{b} {rep} {cls}: {n} cell(s)")
+    say(tag, f"{len(reg.queries)} distinct quer(ies) from {len(runs)} cell(s) written to {args.out} sha256={h}")
+    say(tag, f"signature (every field except times) = {reg.signature()}")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="opf", description="opera-formulations command line")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -723,6 +787,18 @@ def main(argv: list[str] | None = None) -> int:
     p = sub.add_parser("pools-gate", help="gate of delivery 1b: retrained P identical to the archive")
     p.add_argument("--archive", required=True)
     p.add_argument("--pools", default="data/pools")
+    p = sub.add_parser("pilot-calibrate", help="calibrate the W2 budget on Taiwan (60 s median, run alone)")
+    p.add_argument("--pools", default="data/pools")
+    p.add_argument("--out", default="results/pilot/w2_calibracao.json")
+    p.add_argument("--ms", default="20,50,100")
+    p.add_argument("--seconds", type=float, default=60.0)
+    p = sub.add_parser("pilot-screen-plan", help="plan the screening of the 162 pilot cells as an untimed campaign")
+    p.add_argument("--out", required=True)
+    p.add_argument("--calibration", default="results/pilot/w2_calibracao.json")
+    p.add_argument("--order-seed", type=int, required=True)
+    p = sub.add_parser("pilot-registry", help="write the pilot query registry from the screening campaign")
+    p.add_argument("--campaign", required=True)
+    p.add_argument("--out", default="results/pilot/queries.jsonl")
     args = parser.parse_args(argv)
     return {"env": cmd_env, "smoke": cmd_smoke, "check-matrices": cmd_check_matrices,
             "check-reference": cmd_check_reference, "instance": cmd_instance,
@@ -731,7 +807,8 @@ def main(argv: list[str] | None = None) -> int:
             "gurobi-probe": cmd_gurobi_probe, "campaign-plan": cmd_campaign_plan, "worker": cmd_worker,
             "campaign-collect": cmd_campaign_collect, "noise-plan": cmd_noise_plan,
             "noise-report": cmd_noise_report, "pools-data": cmd_pools_data, "pools-cell": cmd_pools_cell,
-            "pools-gate": cmd_pools_gate, "pools-plan": cmd_pools_plan}[args.command](args)
+            "pools-gate": cmd_pools_gate, "pools-plan": cmd_pools_plan, "pilot-calibrate": cmd_pilot_calibrate,
+            "pilot-screen-plan": cmd_pilot_screen_plan, "pilot-registry": cmd_pilot_registry}[args.command](args)
 
 
 if __name__ == "__main__":

@@ -51,7 +51,7 @@ from .registry import file_sha256, read_jsonl
 
 GUROBI_METHODS = {"S0", "S1", "S1-agressivo", "M-max", "P3", "P3+"}
 TIMED_METHODS = GUROBI_METHODS | {"D-sub", "D-sub-BR0", "D-sub-sem-poda", "CP-SAT"}
-UNTIMED_METHODS = {"E0", "POOL-arvores", "POOL-heterogeneo"}
+UNTIMED_METHODS = {"E0", "POOL-arvores", "POOL-heterogeneo", "SCREEN"}
 
 
 def now() -> str:
@@ -72,12 +72,14 @@ def _atomic_json(path: str, rec: dict) -> None:
     os.replace(tmp, path)
 
 
-def job(method: str, query_id: str, seed: int, budget: float, papel: str = "medida") -> dict:
+def job(method: str, query_id: str, seed: int, budget: float, papel: str = "medida", extra: dict | None = None) -> dict:
     if method not in TIMED_METHODS | UNTIMED_METHODS:
         raise ValueError(f"unknown method {method}")
-    return {"metodo": method, "query_id": query_id, "semente": int(seed), "orcamento_s": float(budget),
-            "classe": "nao_cronometrada" if method in UNTIMED_METHODS else "cronometrada",
-            "gurobi": method in GUROBI_METHODS, "papel": papel}
+    out = {"metodo": method, "query_id": query_id, "semente": int(seed), "orcamento_s": float(budget),
+           "classe": "nao_cronometrada" if method in UNTIMED_METHODS else "cronometrada",
+           "gurobi": method in GUROBI_METHODS, "papel": papel}
+    out.update(extra or {})
+    return out
 
 
 def write_plan(camp: str, queries_path: str, root: str, measured: list[dict], order_seed: int,
@@ -203,11 +205,25 @@ class InstanceCache:
         if qid in self.profiles:
             return self.profiles[qid]
         q = self.queries[qid]
+        if q.get("tipo_pool"):
+            from . import pilot
+            key = (q["base"], int(q["semente_celula"]))
+            if key not in self.registers:
+                self.registers[key] = pilot.load_pool("data/pools", *key, kind=q["tipo_pool"])
+            pool = self.registers[key]
+            if pool["sha256"] != q["registro_sha256"]:
+                raise RuntimeError(f"the pool of {qid} differs from the one screened")
+            prof = pilot.cell_instance(pool, q["representacao"], int(q["m"]), int(q["rho"]))[0].profiles
+            return self._store(qid, q, prof)
         if q["registro"] not in self.registers:
             self.registers[q["registro"]] = load_register(os.path.join(self.camp.info["raiz_registros"],
                                                                        q["registro"]))
         r = self.registers[q["registro"]]
         prof = build_instance(r.prob, r.y, q["representacao"], int(q["D"]), Payoffs(int(q["a"]), int(q["b"]))).profiles
+        return self._store(qid, q, prof)
+
+    def _store(self, qid: str, q: dict, prof):
+        from . import canonical
         path = os.path.join(self.camp.dir, "instances", q["hash_instancia"] + ".bin")
         tmp = path + f".tmp{os.getpid()}"
         if canonical.write(prof, tmp) != q["hash_instancia"]:
@@ -276,6 +292,18 @@ def run_worker(camp_dir: str, worker: str, worker_class: str, launch: str, use_g
             if j is None:
                 break
             start = now()
+            if j["metodo"] == "SCREEN":
+                from .pilot import screen_cell
+                q = screen_cell("data/pools", j["celula"], int(j["orcamento_W2"]))
+                rec = {"metodo": "SCREEN", "query_id": q["query_id"], "veredito": None, "consulta": q}
+                rec.update(runner.provenance())
+                rec.update({"job_id": j["job_id"], "ordem_plano": j["ordem"], "papel": j["papel"],
+                            "trabalhador": worker, "inicio": start, "fim": now(), "lancamento": launch})
+                _atomic_json(camp.result_path(j["job_id"]), rec)
+                count += 1
+                say(tag, f"{j['job_id']} SCREEN {q['rotulos'][0]}: K={q['K']} L0={q['L0']} -> {q['classe_inicial']} "
+                         f"(W2 {q['avaliacoes_W2']} evaluations {q['t_W2_s']:.1f} s)")
+                continue
             if j["metodo"].startswith("POOL-"):
                 from .pools import cells
                 info = cells.run_cell(".", j["query_id"], j["semente"], j["metodo"][5:], "data/pools")
