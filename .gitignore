@@ -15,3 +15,5 @@ dist/
 .vscode/
 .idea/
 .DS_Store
+# pools are rebuilt by code (python -m opf pools-cell); their SHA-256 go to data/pools_manifest.json
+data/pools/

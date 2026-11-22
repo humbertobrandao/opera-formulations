@@ -1,0 +1,69 @@
+{
+  "schema": "opera-formulations/data-manifest/v1",
+  "origem": "entries of the eight opera-audit-ml datasets copied from its data/manifest.json at commit 37818a2; the six datasets of decision PO-D36 are appended once, after their first download",
+  "datasets": [
+    {
+      "dataset": "adult",
+      "file": "data/raw/adult/adult.data",
+      "url": "https://archive.ics.uci.edu/static/public/2/adult.zip",
+      "bytes": 3974305,
+      "sha256": "5b00264637dbfec36bdeaab5676b0b309ff9eb788d63554ca0a249491c86603d"
+    },
+    {
+      "dataset": "adult",
+      "file": "data/raw/adult/adult.test",
+      "url": "https://archive.ics.uci.edu/static/public/2/adult.zip",
+      "bytes": 2003153,
+      "sha256": "a2a9044bc167a35b2361efbabec64e89d69ce82d9790d2980119aac5fd7e9c05"
+    },
+    {
+      "dataset": "australian",
+      "file": "data/raw/australian/australian.dat",
+      "url": "https://archive.ics.uci.edu/static/public/143/statlog+australian+credit+approval.zip",
+      "bytes": 28735,
+      "sha256": "3abe5af151afa50b999a9ba21cbc884e80d80a4050b716cf88b34a2e6ecb731c"
+    },
+    {
+      "dataset": "bank",
+      "file": "data/raw/bank/bank-full.csv",
+      "url": "https://archive.ics.uci.edu/static/public/222/bank+marketing.zip",
+      "bytes": 4610348,
+      "sha256": "d1513ec63b385506f7cfce9f2c5caa9fe99e7ba4e8c3fa264b3aaf0f849ed32d"
+    },
+    {
+      "dataset": "german",
+      "file": "data/raw/german/german.data",
+      "url": "https://archive.ics.uci.edu/static/public/144/statlog+german+credit+data.zip",
+      "bytes": 79793,
+      "sha256": "b21f3d81db8071257d5ff1deaeba1fd4303b62712e6fcc9715c7a86202cb5871"
+    },
+    {
+      "dataset": "magic",
+      "file": "data/raw/magic/magic04.data",
+      "url": "https://archive.ics.uci.edu/static/public/159/magic+gamma+telescope.zip",
+      "bytes": 1477391,
+      "sha256": "e9314b7ebd4b4b59a3b3d65f7316663963777b16a46786877651dbbaa640b36a"
+    },
+    {
+      "dataset": "polish",
+      "file": "data/raw/polish/1year.arff",
+      "url": "https://archive.ics.uci.edu/static/public/365/polish+companies+bankruptcy+data.zip",
+      "bytes": 3432892,
+      "sha256": "978ce71a4809e964dda43d46a368c27a1a36df1e0b6345f215473ec9c3b12add"
+    },
+    {
+      "dataset": "spambase",
+      "file": "data/raw/spambase/spambase.data",
+      "url": "https://archive.ics.uci.edu/static/public/94/spambase.zip",
+      "bytes": 702942,
+      "sha256": "b1ef93de71f97714d3d7d4f58fc9f718da7bbc8ac8a150eff2778616a8097b12"
+    },
+    {
+      "dataset": "taiwan",
+      "file": "data/raw/taiwan/default of credit card clients.xls",
+      "url": "https://archive.ics.uci.edu/static/public/350/default+of+credit+card+clients.zip",
+      "bytes": 5539328,
+      "sha256": "30c6be3abd8dcfd3e6096c828bad8c2f011238620f5369220bd60cfc82700933"
+    }
+  ]
+}

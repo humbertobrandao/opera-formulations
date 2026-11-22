@@ -51,7 +51,7 @@ from .registry import file_sha256, read_jsonl
 
 GUROBI_METHODS = {"S0", "S1", "S1-agressivo", "M-max", "P3", "P3+"}
 TIMED_METHODS = GUROBI_METHODS | {"D-sub", "D-sub-BR0", "D-sub-sem-poda", "CP-SAT"}
-UNTIMED_METHODS = {"E0"}
+UNTIMED_METHODS = {"E0", "POOL-arvores", "POOL-heterogeneo"}
 
 
 def now() -> str:
@@ -93,13 +93,18 @@ def write_plan(camp: str, queries_path: str, root: str, measured: list[dict], or
         j["job_id"] = f"j{k:05d}"
         j["ordem"] = k
     info = {"nome": os.path.basename(os.path.normpath(camp)), "criado": now(), "consultas": queries_path,
-            "hash_consultas": file_sha256(queries_path), "raiz_registros": root, "semente_ordem": int(order_seed),
+            "hash_consultas": file_sha256(queries_path) if queries_path else None, "raiz_registros": root, "semente_ordem": int(order_seed),
             "n_medidas": len(measured), "n_carga": len(load or [])}
     info.update(meta or {})
     _write_once(os.path.join(camp, "campaign.json"), json.dumps(info, indent=1, sort_keys=True) + "\n")
     _write_once(os.path.join(camp, "plan.jsonl"),
                 "".join(json.dumps(j, sort_keys=True) + "\n" for j in jobs))
     return info
+
+
+def pool_jobs(datasets: list[str], seeds: list[int], kinds: list[str]) -> list[dict]:
+    """One untimed job per pool cell (dataset, seed, kind); query_id holds the dataset."""
+    return [job("POOL-" + k, d, s, 0.0) for d in datasets for s in seeds for k in kinds]
 
 
 def open_query_jobs(queries_path: str, methods: list[str], seeds: list[int], budget: float) -> list[dict]:
@@ -229,8 +234,8 @@ def run_worker(camp_dir: str, worker: str, worker_class: str, launch: str, use_g
     from .dsub import DsubConfig
     tag = f"worker {worker}"
     camp = Campaign(camp_dir)
-    queries = {q["query_id"]: q for q in read_jsonl(camp.info["consultas"])}
-    if file_sha256(camp.info["consultas"]) != camp.info["hash_consultas"]:
+    queries = {q["query_id"]: q for q in read_jsonl(camp.info["consultas"])} if camp.info["consultas"] else {}
+    if camp.info["consultas"] and file_sha256(camp.info["consultas"]) != camp.info["hash_consultas"]:
         say(tag, "FAIL the query registry changed after the plan was written")
         return 1
     # Jobs of this worker left without a record by a previous container of the same launch.
@@ -270,9 +275,25 @@ def run_worker(camp_dir: str, worker: str, worker_class: str, launch: str, use_g
             j = camp.next_job(launch, worker_class, session is not None, worker)
             if j is None:
                 break
+            start = now()
+            if j["metodo"].startswith("POOL-"):
+                from .pools import cells
+                info = cells.run_cell(".", j["query_id"], j["semente"], j["metodo"][5:], "data/pools")
+                rec = {"metodo": j["metodo"], "query_id": j["query_id"], "veredito": None,
+                       "elegivel": info["elegivel"], "modelos": info.get("modelos"),
+                       "falhas": info.get("falhas"), "sha256_registro": info.get("sha256_registro"),
+                       "t_total_s": info.get("t_total_s")}
+                rec.update(runner.provenance())
+                rec.update({"job_id": j["job_id"], "ordem_plano": j["ordem"], "papel": j["papel"],
+                            "trabalhador": worker, "inicio": start, "fim": now(), "lancamento": launch})
+                _atomic_json(camp.result_path(j["job_id"]), rec)
+                count += 1
+                say(tag, f"{j['job_id']} {j['metodo']} {j['query_id']} seed={j['semente']}: "
+                         f"eligible={info['elegivel']} models={info.get('modelos')} "
+                         f"failures={len(info.get('falhas') or {})} {info.get('t_total_s', 0):.0f} s")
+                continue
             q = queries[j["query_id"]]
             prof, path = cache.get(j["query_id"])
-            start = now()
             if j["metodo"] in configs:
                 cert_dir = os.path.join(camp.dir, "certificates")
                 os.makedirs(cert_dir, exist_ok=True)
