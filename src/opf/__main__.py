@@ -50,6 +50,14 @@
                                            noise sample (Section 9.5) and the two loaded campaigns
     python -m opf noise-report --probe DIR --loaded DIR
                                            loaded/alone time ratios and the noise criterion
+    python -m opf pools-data [--datasets a,b] [--freeze]
+                                           download the fourteen datasets, check them against data/manifest.json
+    python -m opf pools-cell --dataset D --seed S --kind arvores|heterogeneo [--out data/pools]
+                                           train one pool cell
+    python -m opf pools-plan --out DIR --order-seed N [--datasets a,b] [--seeds 0,1,2] [--kinds arvores]
+                                           pool cells as an untimed campaign (efficiency cores)
+    python -m opf pools-gate --archive DIR [--pools data/pools]
+                                           gate of delivery 1b: retrained quantized P identical to the archive
 
 Exit code 0 means success; 1 means a check failed or a requested back end is missing.
 """
@@ -522,6 +530,80 @@ def cmd_noise_report(args) -> int:
     return 0 if rep["aprovado"] else 1
 
 
+def cmd_pools_data(args) -> int:
+    from .pools import sources
+    tag = "pools-data"
+    names = [n.strip() for n in args.datasets.split(",")] if args.datasets else list(sources.ALL)
+    records = sources.download(args.root, names)
+    problems = sources.check_manifest(args.root, records)
+    new = [p for p in problems if p.startswith("not in the manifest")]
+    bad = [p for p in problems if not p.startswith("not in the manifest")]
+    for r in records:
+        say(tag, f"{r['dataset']}: {r['file']} {r['bytes']} bytes sha256 {r['sha256'][:12]}")
+    if bad:
+        for p in bad:
+            say(tag, f"FAIL {p}")
+        return 1
+    if new and args.freeze:
+        path = os.path.join(args.root, "data", "manifest.json")
+        with open(path, encoding="utf-8") as fh:
+            man = json.load(fh)
+        known = {(r["dataset"], r["file"]) for r in man["datasets"]}
+        man["datasets"] += [r for r in records if (r["dataset"], r["file"]) not in known]
+        with open(path + ".tmp", "w", encoding="utf-8") as fh:
+            json.dump(man, fh, indent=2)
+            fh.write("\n")
+        os.replace(path + ".tmp", path)
+        say(tag, f"{len(new)} new file(s) appended to data/manifest.json (existing entries unchanged)")
+    elif new:
+        for p in new:
+            say(tag, f"WARNING {p} (run again with --freeze after checking it)")
+    for name in names:
+        t = sources.load(args.root, name)
+        say(tag, f"{name}: n={t.n} positives={int(t.y.sum())} ({t.y.mean():.3f}) numeric={t.X_num.shape[1]} "
+                 f"categorical={t.X_cat.shape[1]} missing_numeric={int(np.isnan(t.X_num).sum())} "
+                 f"expensive={sources.expensive_side(name)}")
+        if name == "phishing":
+            say(tag, f"phishing: share of the positive class by attribute value "
+                     f"{json.dumps(sources.phishing_check(sources.raw_files(args.root, name)[0]))}")
+    say(tag, f"PASS {len(records)} raw file(s) match the manifest" if not new or args.freeze else "done")
+    return 0
+
+
+def cmd_pools_cell(args) -> int:
+    from .pools import cells
+    info = cells.run_cell(args.root, args.dataset, args.seed, args.kind, args.out, verbose=args.verbose)
+    say("pools-cell", f"{args.dataset} seed={args.seed} {args.kind}: eligible={info['elegivel']} "
+                      f"models={info.get('modelos')} failures={len(info.get('falhas', {}))} "
+                      f"n_audit={info.get('n_auditoria')} {info.get('t_total_s', 0):.0f} s")
+    return 0 if info["elegivel"] else 1
+
+
+def cmd_pools_plan(args) -> int:
+    from . import campaign
+    from .pools import sources
+    datasets = [d.strip() for d in args.datasets.split(",")] if args.datasets else list(sources.ALL)
+    jobs = campaign.pool_jobs(datasets, [int(x) for x in args.seeds.split(",")],
+                              [k.strip() for k in args.kinds.split(",")])
+    campaign.write_plan(args.out, None, ".", jobs, args.order_seed, meta={"tipo": "pools"})
+    say("pools-plan", f"{len(jobs)} pool cell(s) written to {args.out} (order seed {args.order_seed})")
+    return 0
+
+
+def cmd_pools_gate(args) -> int:
+    from .pools import gate
+    ok = True
+    for ds in ("german", "taiwan"):
+        r = gate.compare(args.archive, args.pools, ds, 0)
+        ok = ok and r["aprovado"]
+        say("pools-gate", f"{ds}: models equal={r['modelos_iguais']} audit equal={r['auditoria_igual']} "
+                          f"labels equal={r['rotulos_iguais']} max |dp|={r.get('maior_diferenca')} "
+                          f"by D={json.dumps(r.get('por_D'))} -> {'PASS' if r['aprovado'] else 'FAIL'}")
+    say("pools-gate", "PASS quantized P identical to the archive" if ok else
+        "FAIL stop and take the case to Humberto before generating any pool")
+    return 0 if ok else 1
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="opf", description="opera-formulations command line")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -621,6 +703,26 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--probe", required=True)
     p.add_argument("--loaded", required=True)
     p.add_argument("--max-ratio", type=float, default=1.05)
+    p = sub.add_parser("pools-data", help="download the fourteen datasets and check them against data/manifest.json")
+    p.add_argument("--root", default=".")
+    p.add_argument("--datasets", default="")
+    p.add_argument("--freeze", action="store_true")
+    p = sub.add_parser("pools-cell", help="train one pool cell (dataset, seed, kind)")
+    p.add_argument("--root", default=".")
+    p.add_argument("--dataset", required=True)
+    p.add_argument("--seed", type=int, required=True)
+    p.add_argument("--kind", choices=["arvores", "heterogeneo"], required=True)
+    p.add_argument("--out", default="data/pools")
+    p.add_argument("--verbose", action="store_true")
+    p = sub.add_parser("pools-plan", help="plan the pool cells as an untimed campaign")
+    p.add_argument("--out", required=True)
+    p.add_argument("--datasets", default="")
+    p.add_argument("--seeds", default="0,1,2")
+    p.add_argument("--kinds", default="arvores")
+    p.add_argument("--order-seed", type=int, required=True)
+    p = sub.add_parser("pools-gate", help="gate of delivery 1b: retrained P identical to the archive")
+    p.add_argument("--archive", required=True)
+    p.add_argument("--pools", default="data/pools")
     args = parser.parse_args(argv)
     return {"env": cmd_env, "smoke": cmd_smoke, "check-matrices": cmd_check_matrices,
             "check-reference": cmd_check_reference, "instance": cmd_instance,
@@ -628,7 +730,8 @@ def main(argv: list[str] | None = None) -> int:
             "dsub-archive": cmd_dsub_archive, "solvers-archive": cmd_solvers_archive,
             "gurobi-probe": cmd_gurobi_probe, "campaign-plan": cmd_campaign_plan, "worker": cmd_worker,
             "campaign-collect": cmd_campaign_collect, "noise-plan": cmd_noise_plan,
-            "noise-report": cmd_noise_report}[args.command](args)
+            "noise-report": cmd_noise_report, "pools-data": cmd_pools_data, "pools-cell": cmd_pools_cell,
+            "pools-gate": cmd_pools_gate, "pools-plan": cmd_pools_plan}[args.command](args)
 
 
 if __name__ == "__main__":
