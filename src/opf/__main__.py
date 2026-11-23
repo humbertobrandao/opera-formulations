@@ -62,6 +62,8 @@
                                            the screening of the 162 pilot cells as an untimed campaign
     python -m opf pilot-registry --campaign DIR [--out results/pilot/queries.jsonl]
                                            the pilot query registry (write once) from the screening campaign
+    python -m opf pilot-report --campaign DIR [--queries results/pilot/queries.jsonl]
+                                           coverage, curves, reference, conflicts, cost per node and gates
     python -m opf pools-gate --archive DIR [--pools data/pools]
                                            gate of delivery 1b: retrained quantized P identical to the archive
 
@@ -668,6 +670,24 @@ def cmd_pilot_registry(args) -> int:
     return 0
 
 
+def cmd_pilot_report(args) -> int:
+    from . import campaign, pilot_report
+    from .registry import read_jsonl
+    from .stats import as_json
+    camp = campaign.Campaign(args.campaign)
+    runs = camp.collect()
+    rep = pilot_report.report(read_jsonl(args.queries), runs)
+    md = pilot_report.markdown(rep)
+    os.makedirs(os.path.dirname(args.out) or ".", exist_ok=True)
+    with open(args.out + ".md", "w", encoding="utf-8") as fh:
+        fh.write(md)
+    with open(args.out + ".json", "w", encoding="utf-8") as fh:
+        json.dump(rep, fh, indent=1, sort_keys=True, default=lambda v: float(v))
+    print(md)
+    say("pilot-report", f"{len(runs)} run(s) of {len(camp.plan)}; written to {args.out}.md and {args.out}.json")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="opf", description="opera-formulations command line")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -796,6 +816,10 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--out", required=True)
     p.add_argument("--calibration", default="results/pilot/w2_calibracao.json")
     p.add_argument("--order-seed", type=int, required=True)
+    p = sub.add_parser("pilot-report", help="coverage, reference, conflicts, cost and gates of the pilot")
+    p.add_argument("--campaign", required=True)
+    p.add_argument("--queries", default="results/pilot/queries.jsonl")
+    p.add_argument("--out", default="results/pilot/relatorio_confronto")
     p = sub.add_parser("pilot-registry", help="write the pilot query registry from the screening campaign")
     p.add_argument("--campaign", required=True)
     p.add_argument("--out", default="results/pilot/queries.jsonl")
@@ -808,7 +832,8 @@ def main(argv: list[str] | None = None) -> int:
             "campaign-collect": cmd_campaign_collect, "noise-plan": cmd_noise_plan,
             "noise-report": cmd_noise_report, "pools-data": cmd_pools_data, "pools-cell": cmd_pools_cell,
             "pools-gate": cmd_pools_gate, "pools-plan": cmd_pools_plan, "pilot-calibrate": cmd_pilot_calibrate,
-            "pilot-screen-plan": cmd_pilot_screen_plan, "pilot-registry": cmd_pilot_registry}[args.command](args)
+            "pilot-screen-plan": cmd_pilot_screen_plan, "pilot-registry": cmd_pilot_registry,
+            "pilot-report": cmd_pilot_report}[args.command](args)
 
 
 if __name__ == "__main__":

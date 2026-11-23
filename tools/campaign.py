@@ -172,7 +172,7 @@ def launch(args):
 
 def progress(_args):
     root = os.path.join(REPO, "results", "campaigns")
-    names = sorted(os.listdir(root)) if os.path.isdir(root) else []
+    names = sorted(n for n in os.listdir(root) if not n.startswith(".")) if os.path.isdir(root) else []
     if not names:
         print("no campaign yet")
     for n in names:
