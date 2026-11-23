@@ -49,9 +49,9 @@ import numpy as np
 from .log import say
 from .registry import file_sha256, read_jsonl
 
-GUROBI_METHODS = {"S0", "S1", "S1-agressivo", "M-max", "P3", "P3+"}
+GUROBI_METHODS = {"S0", "S1", "S1-agressivo", "M-max", "P3", "P3+", "P3A", "MX", "PRIMAL-H6"}
 TIMED_METHODS = GUROBI_METHODS | {"D-sub", "D-sub-BR0", "D-sub-sem-poda", "CP-SAT"}
-UNTIMED_METHODS = {"E0", "POOL-arvores", "POOL-heterogeneo", "SCREEN"}
+UNTIMED_METHODS = {"E0", "POOL-arvores", "POOL-heterogeneo", "SCREEN", "DIAG-RAIZ", "DIAG-ESTRUTURA"}
 
 
 def now() -> str:
@@ -322,6 +322,23 @@ def run_worker(camp_dir: str, worker: str, worker_class: str, launch: str, use_g
                 continue
             q = queries[j["query_id"]]
             prof, path = cache.get(j["query_id"])
+            if j["metodo"].startswith("DIAG-"):
+                from . import study
+                t_d = time.perf_counter()
+                if j["metodo"] == "DIAG-RAIZ":
+                    diag = study.diag_root(prof, int(q["K"]), q.get("limite_global"), time_limit=j["orcamento_s"],
+                                           witness_x=q["testemunha_W2"]["x"])
+                else:
+                    diag = study.diag_structure(prof)
+                rec = {"metodo": j["metodo"], "query_id": j["query_id"], "veredito": None, "diagnostico": diag,
+                       "t_total_s": time.perf_counter() - t_d}
+                rec.update(runner.provenance())
+                rec.update({"job_id": j["job_id"], "ordem_plano": j["ordem"], "papel": j["papel"],
+                            "trabalhador": worker, "inicio": start, "fim": now(), "lancamento": launch})
+                _atomic_json(camp.result_path(j["job_id"]), rec)
+                count += 1
+                say(tag, f"{j['job_id']} {j['metodo']} {q['rotulos'][0]}: {json.dumps({k: v for k, v in diag.items() if k != 'LP_trajetoria'})}")
+                continue
             if j["metodo"] in configs:
                 cert_dir = os.path.join(camp.dir, "certificates")
                 os.makedirs(cert_dir, exist_ok=True)

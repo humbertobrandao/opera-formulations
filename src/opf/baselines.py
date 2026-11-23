@@ -41,7 +41,7 @@ from .evaluate import Rule, evaluate, utility
 from .instance import Profiles
 
 TOL = 1e-9
-METHODS = ("S0", "S1", "S1-agressivo", "M-max", "P3", "P3+", "CP-SAT")
+METHODS = ("S0", "S1", "S1-agressivo", "M-max", "P3", "P3+", "CP-SAT", "P3A", "MX", "PRIMAL-H6")
 
 
 @dataclass
@@ -304,6 +304,13 @@ def solve(method: str, prof: Profiles, K: int, witness: Rule | None, seed: int =
           session: GurobiSession | None = None) -> SolverResult:
     if method == "CP-SAT":
         return solve_cpsat(prof, K, witness, seed, budget)
+    if method in ("P3A", "MX", "PRIMAL-H6"):
+        if session is None:
+            raise ValueError("a Gurobi session is needed")
+        from . import selection_cuts
+        if method == "PRIMAL-H6":
+            return selection_cuts.solve_hamming_primal(session, prof, K, witness, 6, seed, budget)
+        return selection_cuts.solve_cut_master(session, prof, K, witness, seed, budget, with_profiles=method == "P3A")
     if method in ("S0", "S1", "S1-agressivo", "M-max", "P3", "P3+"):
         if session is None:
             raise ValueError("a Gurobi session is needed")

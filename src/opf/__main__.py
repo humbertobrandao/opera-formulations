@@ -64,6 +64,11 @@
                                            the pilot query registry (write once) from the screening campaign
     python -m opf pilot-report --campaign DIR [--queries results/pilot/queries.jsonl]
                                            coverage, curves, reference, conflicts, cost per node and gates
+    python -m opf study-select --seed N     the test set of the improvement study (hard queries, controls)
+    python -m opf study-plan --out DIR --order-seed N [--long]
+                                           D-sub-BR0, P3A, MX, Hamming primal and root diagnostics
+    python -m opf study-report --campaign DIR [DIR]
+                                           one table: verdicts, root bounds, column structure
     python -m opf pools-gate --archive DIR [--pools data/pools]
                                            gate of delivery 1b: retrained quantized P identical to the archive
 
@@ -688,6 +693,88 @@ def cmd_pilot_report(args) -> int:
     return 0
 
 
+def cmd_study_select(args) -> int:
+    from . import campaign, study
+    from .registry import read_jsonl
+    if os.path.exists(args.out):
+        say("study-select", f"FAIL {args.out} exists; the test set is fixed once")
+        return 1
+    sel = study.select(read_jsonl(args.queries), campaign.Campaign(args.campaign).collect(), args.seed)
+    os.makedirs(os.path.dirname(args.out) or ".", exist_ok=True)
+    with open(args.out, "x", encoding="utf-8") as fh:
+        json.dump(sel, fh, indent=1)
+    for q in sel["consultas"]:
+        say("study-select", f"{q['grupo']}: {q['rotulo']} ({q['query_id']})")
+    say("study-select", f"{len(sel['consultas'])} quer(ies) written to {args.out} (seed {args.seed})")
+    return 0
+
+
+def cmd_study_plan(args) -> int:
+    from . import campaign
+    with open(args.selection, encoding="utf-8") as fh:
+        sel = json.load(fh)
+    jobs = []
+    for q in sel["consultas"]:
+        hard = q["grupo"].startswith("dificil")
+        if args.long:
+            if hard:
+                jobs.append(campaign.job("D-sub-BR0", q["query_id"], 0, args.long_budget))
+            continue
+        for mth in ("D-sub-BR0", "P3A", "MX") + (("PRIMAL-H6",) if hard else ()):
+            jobs.append(campaign.job(mth, q["query_id"], 0, args.budget))
+        jobs.append(campaign.job("DIAG-RAIZ", q["query_id"], 0, args.diag_budget))
+        jobs.append(campaign.job("DIAG-ESTRUTURA", q["query_id"], 0, 0.0))
+    campaign.write_plan(args.out, args.queries, ".", jobs, args.order_seed,
+                        meta={"tipo": "estudo_melhorias", "selecao": args.selection, "longo": args.long})
+    say("study-plan", f"{len(jobs)} job(s) written to {args.out}")
+    return 0
+
+
+def cmd_study_report(args) -> int:
+    from . import campaign
+    with open(args.selection, encoding="utf-8") as fh:
+        sel = json.load(fh)
+    runs = []
+    for c in args.campaign:
+        runs += campaign.Campaign(c).collect()
+    by = {}
+    for r in runs:
+        key = (r["query_id"], r["metodo"], r.get("orcamento_s"))
+        by[key] = r
+    lines = ["| Group | Query | D-sub-BR0 600 | D-sub-BR0 3600 | P3A | MX | Primal H6 | H_mon-K | LP-K | Gap removed | Regions (fixed: H_par-K / LP-K) | Precedences / longest chain |",
+             "|---|---|---|---|---|---|---|---|---|---|---|---|"]
+
+    def v(r):
+        if r is None:
+            return "-"
+        if r.get("veredito") == "NO-GO" and r.get("T_neg_s") is not None:
+            return f"NO-GO {r['T_neg_s']:.0f}s"
+        if r.get("veredito") == "GO":
+            return f"GO {r.get('T_qualquer_s') or 0:.0f}s"
+        return f"inc. ({int(r.get('nos') or 0)} nodes)"
+    for q in sel["consultas"]:
+        qid = q["query_id"]
+        d = (by.get((qid, "DIAG-RAIZ", 1800.0)) or next((r for k, r in by.items() if k[0] == qid and k[1] == "DIAG-RAIZ"), None))
+        e = next((r for k, r in by.items() if k[0] == qid and k[1] == "DIAG-ESTRUTURA"), None)
+        dd = d["diagnostico"] if d else {}
+        ee = e["diagnostico"] if e else {}
+        frac = dd.get("fracao_da_distancia_eliminada")
+        lines.append(f"| {q['grupo']} | {q['rotulo']} | {v(by.get((qid, 'D-sub-BR0', 600.0)))} | "
+                     f"{v(by.get((qid, 'D-sub-BR0', 3600.0)))} | {v(by.get((qid, 'P3A', 600.0)))} | "
+                     f"{v(by.get((qid, 'MX', 600.0)))} | {v(by.get((qid, 'PRIMAL-H6', 600.0)))} | "
+                     f"{dd.get('distancia_H_mon', '-')} | "
+                     f"{'-' if dd.get('distancia_LP') is None else round(dd['distancia_LP'], 1)} | "
+                     f"{'-' if frac is None else f'{100 * frac:.0f}%'} | "
+                     f"{'; '.join(str(g['colunas_fixadas']) + ': ' + str(g['H_par'] - g['K']) + ' / ' + ('-' if g['LP_coberturas'] is None else str(round(g['LP_coberturas'] - g['K'], 1))) for g in dd.get('regioes', [])) or '-'} | "
+                     f"{ee.get('precedencias_estritas', '-')} / {ee.get('maior_cadeia', '-')} |")
+    md = "\n".join(lines) + "\n"
+    print(md)
+    with open(args.out, "w", encoding="utf-8") as fh:
+        fh.write(md)
+    say("study-report", f"{len(runs)} record(s); table written to {args.out}")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="opf", description="opera-formulations command line")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -816,6 +903,24 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--out", required=True)
     p.add_argument("--calibration", default="results/pilot/w2_calibracao.json")
     p.add_argument("--order-seed", type=int, required=True)
+    p = sub.add_parser("study-select", help="fix the test set of the improvement study (hard queries and controls)")
+    p.add_argument("--queries", default="results/pilot/queries.jsonl")
+    p.add_argument("--campaign", default="results/campaigns/pilot-confronto")
+    p.add_argument("--seed", type=int, required=True)
+    p.add_argument("--out", default="results/estudo/consultas_teste.json")
+    p = sub.add_parser("study-plan", help="plan the improvement study on the fixed test set")
+    p.add_argument("--selection", default="results/estudo/consultas_teste.json")
+    p.add_argument("--queries", default="results/pilot/queries.jsonl")
+    p.add_argument("--out", required=True)
+    p.add_argument("--order-seed", type=int, required=True)
+    p.add_argument("--budget", type=float, default=600.0)
+    p.add_argument("--diag-budget", type=float, default=1800.0)
+    p.add_argument("--long", action="store_true")
+    p.add_argument("--long-budget", type=float, default=3600.0)
+    p = sub.add_parser("study-report", help="table of the improvement study")
+    p.add_argument("--selection", default="results/estudo/consultas_teste.json")
+    p.add_argument("--campaign", nargs="+", required=True)
+    p.add_argument("--out", default="results/estudo/relatorio_estudo.md")
     p = sub.add_parser("pilot-report", help="coverage, reference, conflicts, cost and gates of the pilot")
     p.add_argument("--campaign", required=True)
     p.add_argument("--queries", default="results/pilot/queries.jsonl")
@@ -833,7 +938,8 @@ def main(argv: list[str] | None = None) -> int:
             "noise-report": cmd_noise_report, "pools-data": cmd_pools_data, "pools-cell": cmd_pools_cell,
             "pools-gate": cmd_pools_gate, "pools-plan": cmd_pools_plan, "pilot-calibrate": cmd_pilot_calibrate,
             "pilot-screen-plan": cmd_pilot_screen_plan, "pilot-registry": cmd_pilot_registry,
-            "pilot-report": cmd_pilot_report}[args.command](args)
+            "pilot-report": cmd_pilot_report, "study-select": cmd_study_select, "study-plan": cmd_study_plan,
+            "study-report": cmd_study_report}[args.command](args)
 
 
 if __name__ == "__main__":

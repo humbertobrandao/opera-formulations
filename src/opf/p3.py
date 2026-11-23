@@ -543,8 +543,13 @@ def _cut_rows(A, m, cp, cn, starts, cols):
 
 
 def lp3_reference(prof: Profiles, F1=(), F0=(), backend: str = "highs", session=None,
-                  time_limit: float | None = 600.0, ip_time_limit: float = 60.0) -> dict:
-    """H_LP3 of the subcube (F1 fixed at 1, F0 at 0) by cutting planes."""
+                  time_limit: float | None = 600.0, ip_time_limit: float = 60.0,
+                  max_pairs: int = 0, mode: int = 0, extra_pairs=None) -> dict:
+    """H_LP3 of the subcube (F1 fixed at 1, F0 at 0) by cutting planes.
+    max_pairs > 0 examines only the pairs of largest zbar_p - zbar_n in each
+    round and mode = 1 uses the heuristic separation of P3+ (both for large
+    instances); the state is then never 'completa', but every value is still
+    a valid upper bound, since any subset of valid cuts is a relaxation."""
     t0 = time.perf_counter()
     A = np.ascontiguousarray(prof.A, dtype=np.int64)
     pos, neg = prof.positive.astype(np.int64), prof.negative.astype(np.int64)
@@ -555,6 +560,14 @@ def lp3_reference(prof: Profiles, F1=(), F0=(), backend: str = "highs", session=
     c = np.concatenate([np.zeros(m), prof.w.astype(float)])
     lp = _HighsLP(c, lb, ub, time_limit) if backend == "highs" else _GurobiLP(session, c, lb, ub, time_limit)
     gp_, gn_ = global_forced_pairs(prof)
+    if extra_pairs is not None and len(extra_pairs[0]):
+        # pairs forced in this region (zero right-hand side covers, T4), e.g. the
+        # support of the region's flow: with them the LP is never above that flow's bound
+        key = set(zip(gp_.tolist(), gn_.tolist()))
+        add = [(int(a), int(b)) for a, b in zip(*extra_pairs) if (int(a), int(b)) not in key]
+        if add:
+            gp_ = np.concatenate([gp_, np.array([a for a, _ in add], dtype=np.int64)])
+            gn_ = np.concatenate([gn_, np.array([b for _, b in add], dtype=np.int64)])
     if gp_.size:
         k = gp_.size
         starts = np.arange(0, 2 * k + 1, 2, dtype=np.int64)
@@ -576,10 +589,13 @@ def lp3_reference(prof: Profiles, F1=(), F0=(), backend: str = "highs", session=
         if not ok:
             break
         out["valor"] = float(val)
+        out.setdefault("trajetoria", []).append([round(time.perf_counter() - t0, 3), float(val), out["cortes"]])
         xbar, zbar = np.asarray(sol[:m], dtype=float), np.asarray(sol[m:], dtype=float)
         t = time.perf_counter()
-        P, Nn, D = _candidate_pairs(pos, neg, zbar, 0, TOL)
-        cp, cn, st, cols, need = _fractional_separation(A, P, Nn, D, xbar, 0, LP3_DP_LIMIT, TOL)
+        P, Nn, D = _candidate_pairs(pos, neg, zbar, max_pairs, TOL)
+        cp, cn, st, cols, need = _fractional_separation(A, P, Nn, D, xbar, mode, LP3_DP_LIMIT, TOL)
+        if max_pairs > 0 or mode != 0:
+            finished_separators = False
         out["chamadas_separacao"] += 1
         extra_p, extra_n, extra_cols = [], [], []
         for i in need:
