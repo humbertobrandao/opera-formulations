@@ -26,9 +26,13 @@ import numpy as np
 
 PRIMAL = ("M1-BLOCK-R", "M1-BLOCK-G", "M1-MARGIN", "M2-RELINK")
 BOUNDS = ("M1-CARD", "M2-JENSEN")
+PRIMAL3 = ("M3-EDITS", "M3-PORTFOLIO")
+BOUNDS3 = ("M3-PAIRING",)
 ALL = PRIMAL + BOUNDS
+ALL3 = PRIMAL3 + BOUNDS3
 FAMILY = {"M1-BLOCK-R": "metodo1", "M1-BLOCK-G": "metodo1", "M1-MARGIN": "metodo1", "M1-CARD": "metodo1",
-          "M2-RELINK": "metodo2", "M2-JENSEN": "metodo2"}
+          "M2-RELINK": "metodo2", "M2-JENSEN": "metodo2", "M3-EDITS": "metodo3", "M3-PORTFOLIO": "metodo3",
+          "M3-PAIRING": "metodo3"}
 STAGES = {"M1-CARD": ("affine",), "M2-JENSEN": ("hinge", "pairs", "triples")}
 
 
@@ -76,6 +80,9 @@ def run_primal(method, prof, q, queries, budget, seed) -> dict:
                 info["bloco"] = ls.block_search(prof, tr.x, tr, deadline, rng, "guided")
         elif method == "M2-RELINK":
             info = ls.relink_search(prof, st["guias"], tr, deadline)
+        elif method in ("M3-EDITS", "M3-PORTFOLIO"):
+            from . import portfolio
+            info = portfolio.run(prof, tr, st["guias"], deadline, rng, full=method == "M3-PORTFOLIO")
     sec = time.perf_counter() - t0
     x = tr.x
     v = int(prof.w[(prof.A @ x) >= tr.t].sum())
@@ -123,8 +130,43 @@ def run_bound(method, prof, q, budget, seed, cert_dir, job_id) -> dict:
     return rec
 
 
+def run_pairing(prof, q, budget, seed, cert_dir, job_id) -> dict:
+    import gzip
+    import json
+    import os
+
+    from . import pairing, slab
+    t0 = time.perf_counter()
+    rec = _base("M3-PAIRING", q, budget, seed)
+    K = int(q["K"])
+    hv = slab.head(prof)["valor"] if prof.m >= 3 else None
+    r = pairing.bound(prof, K, time_limit=max(1.0, budget - (time.perf_counter() - t0)), head_value=hv)
+    t1 = time.perf_counter()
+    ver = pairing.verify(prof, r["certificado"]) if r["certificado"] else {"valido": True, "U": r["U"]}
+    t_ver = time.perf_counter() - t1
+    total = time.perf_counter() - t0
+    U = r["U"]
+    rec.update({k: v for k, v in r.items() if k != "certificado"})
+    rec.update(U=U, U_cabeca=hv, U_q1=(r["certificado"] or {}).get("U_q1"), U_q3=(r["certificado"] or {}).get("U_q3"),
+               t_busca_s=t1 - t0, t_verificacao_s=t_ver, t_total_s=total, verificacao=ver,
+               H_mon=q.get("limite_global"), L=int(q["L0"]),
+               custo_a_partir_do_qual_NO_GO=(cost_extension(prof, ver["U"]) if ver.get("valido") else None))
+    if not ver.get("valido") or ver["U"] > U:
+        rec["falha"] = f"certificate rejected: {ver}"
+        return rec
+    if U <= K:
+        rec.update(veredito="NO-GO", T_neg_s=total, dentro_do_orcamento=total <= budget)
+        with gzip.open(os.path.join(cert_dir, f"{job_id}-M3-PAIRING.json.gz"), "wt") as fh:
+            json.dump(r["certificado"], fh)
+    else:
+        rec["dentro_do_orcamento"] = total <= budget + 60.0
+    return rec
+
+
 def run(method, prof, q, queries, budget, seed, cert_dir, job_id) -> dict:
-    if method in PRIMAL:
+    if method == "M3-PAIRING":
+        return run_pairing(prof, q, budget, seed, cert_dir, job_id)
+    if method in PRIMAL or method in PRIMAL3:
         return run_primal(method, prof, q, queries, budget, seed)
     if method in BOUNDS:
         return run_bound(method, prof, q, budget, seed, cert_dir, job_id)

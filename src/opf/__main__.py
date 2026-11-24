@@ -831,13 +831,14 @@ def cmd_methods_plan(args) -> int:
     from . import campaign, methods
     from .registry import read_jsonl
     jobs = []
+    prim, bnd = ((methods.PRIMAL, methods.BOUNDS) if args.family == "12" else (methods.PRIMAL3, methods.BOUNDS3))
     for q in methods.plan_queries(read_jsonl(args.queries)):
-        for mth in methods.PRIMAL:
+        for mth in prim:
             jobs.append(campaign.job(mth, q["query_id"], 0, args.primal_budget))
-        for mth in methods.BOUNDS:
+        for mth in bnd:
             jobs.append(campaign.job(mth, q["query_id"], 0, args.bound_budget))
     campaign.write_plan(args.out, args.queries, args.root, jobs, args.order_seed,
-                        meta={"tipo": "metodos_1_e_2"})
+                        meta={"tipo": "metodos_1_e_2" if args.family == "12" else "metodo_3"})
     say("methods-plan", f"{len(jobs)} job(s) written to {args.out}")
     return 0
 
@@ -854,7 +855,9 @@ def cmd_methods_report(args) -> int:
         if r.get("metodo") == "E0" and r.get("completa") and r.get("U_estrela") is not None:
             K = qs[r["query_id"]]["K"]
             truth.setdefault(r["query_id"], "GO" if r["U_estrela"] >= K + 1 else "NO-GO")
-    runs = campaign.Campaign(args.campaign).collect()
+    runs = []
+    for c in args.campaign:
+        runs += campaign.Campaign(c).collect()
     by = {(r["query_id"], r["metodo"]): r for r in runs}
     open_q = methods.plan_queries(list(qs.values()))
     conflicts, new = [], {}
@@ -878,13 +881,17 @@ def cmd_methods_report(args) -> int:
         if key == "L":
             return f"{r['L'] - r['K'] - 1:+d}"
         return f"{r['U'] - r['K']}"
-    out = ["# Methods 1 and 2 on the open pilot queries", ""]
+    out = ["# External methods on the open pilot queries", ""]
     out.append("Primal cells: GO with time and stage, or L - (K + 1) (negative = still short). "
                "Bound cells: NO-GO with time, or U - K.")
     out.append("")
     for fam, prim, bnd in (("Method 1 (200 to 1,024 classifiers)", ("M1-BLOCK-R", "M1-BLOCK-G", "M1-MARGIN"),
                             ("M1-CARD",)),
-                           ("Method 2 (Jensen, pairs and triples)", ("M2-RELINK",), ("M2-JENSEN",))):
+                           ("Method 2 (Jensen, pairs and triples)", ("M2-RELINK",), ("M2-JENSEN",)),
+                           ("Method 3 (joint scale: residual edits, portfolio, cross-class pairings)",
+                            ("M3-EDITS", "M3-PORTFOLIO"), ("M3-PAIRING",))):
+        if not any(r["metodo"] in prim + bnd for r in runs):
+            continue
         out += [f"## {fam}", ""]
         for mth in prim + bnd:
             rs = [by.get((q["query_id"], mth)) for q in open_q]
@@ -1137,9 +1144,10 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--order-seed", type=int, required=True)
     p.add_argument("--primal-budget", type=float, default=120.0)
     p.add_argument("--bound-budget", type=float, default=600.0)
+    p.add_argument("--family", choices=("12", "3"), default="12", help="methods 1 and 2, or method 3")
     p.add_argument("--root", default=".", help="root of the archived registers (not used by pool queries)")
     p = sub.add_parser("methods-report", help="report of methods 1 and 2")
-    p.add_argument("--campaign", required=True)
+    p.add_argument("--campaign", nargs="+", required=True)
     p.add_argument("--queries", default="results/pilot/queries.jsonl")
     p.add_argument("--pilot-campaign", default="results/campaigns/pilot-confronto")
     p.add_argument("--prior", nargs="*", default=["results/campaigns/nucleos"])

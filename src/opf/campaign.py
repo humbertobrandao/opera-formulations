@@ -52,7 +52,8 @@ from .registry import file_sha256, read_jsonl
 GUROBI_METHODS = {"S0", "S1", "S1-agressivo", "M-max", "P3", "P3+", "P3A", "MX", "PRIMAL-H6"}
 TIMED_METHODS = GUROBI_METHODS | {"D-sub", "D-sub-BR0", "D-sub-sem-poda", "CP-SAT", "SMOOTH", "CORE-DIRECT",
                                    "CORE-CERT", "M1-BLOCK-R", "M1-BLOCK-G", "M1-MARGIN", "M1-CARD",
-                                   "M2-RELINK", "M2-JENSEN"}
+                                   "M2-RELINK", "M2-JENSEN", "M3-EDITS", "M3-PORTFOLIO",
+                                   "M3-PAIRING"}
 UNTIMED_METHODS = {"E0", "POOL-arvores", "POOL-heterogeneo", "SCREEN", "DIAG-RAIZ", "DIAG-ESTRUTURA"}
 
 
@@ -277,9 +278,10 @@ def run_worker(camp_dir: str, worker: str, worker_class: str, launch: str, use_g
         if any(j["metodo"] in ("P3", "P3+") for j in mine):
             from . import p3
             p3.warm_up()
-        if any(j["metodo"] in ("M1-CARD", "M2-JENSEN") for j in mine):
-            from . import slab
+        if any(j["metodo"] in ("M1-CARD", "M2-JENSEN", "M3-PAIRING") for j in mine):
+            from . import pairing, slab
             slab.warm_up()
+            pairing.warm_up()
         if any(j["metodo"].startswith("D-sub") for j in mine):
             runner.warm_up()
             verifier = runner.VerifierProcess()
@@ -344,7 +346,7 @@ def run_worker(camp_dir: str, worker: str, worker_class: str, launch: str, use_g
                 count += 1
                 say(tag, f"{j['job_id']} {j['metodo']} {q['rotulos'][0]}: {json.dumps({k: v for k, v in diag.items() if k != 'LP_trajetoria'})}")
                 continue
-            if j["metodo"].startswith(("M1-", "M2-")):
+            if j["metodo"].startswith(("M1-", "M2-", "M3-")):
                 from . import methods
                 cert_dir = os.path.join(camp.dir, "certificates")
                 os.makedirs(cert_dir, exist_ok=True)

@@ -159,3 +159,75 @@ def test_campaign_runs_both_methods_and_reports(tmp_path):
     assert rep.returncode == 0, rep.stdout + rep.stderr
     text = (tmp_path / "r" / "m.md").read_text()
     assert "Method 1" in text and "Method 2" in text
+
+
+def test_pairing_bound_covers_every_rule_and_rejects_tampering():
+    from opf import pairing
+    rng = np.random.default_rng(13)
+    checked = 0
+    for _ in range(25):
+        prof = random_prof(rng, int(rng.integers(3, 8)), n=18)
+        if prof.N == 0 or not (prof.w > 0).any() or not (prof.w < 0).any():
+            continue
+        opt = brute(prof)
+        hv = slab.head(prof)["valor"]
+        r = pairing.bound(prof, K=-10 ** 9, time_limit=0.5, head_value=hv, max_rounds=6)
+        assert r["U"] >= opt
+        cert = r["certificado"]
+        if cert is None:
+            continue
+        v = pairing.verify(prof, cert)
+        assert v["valido"] and opt <= v["U"] <= r["U"]
+        big = [s for s in cert["estrategias"] if s["f"]]
+        if big:
+            bad = {**cert, "estrategias": [dict(s) for s in cert["estrategias"]]}
+            k = cert["estrategias"].index(big[0])
+            bad["estrategias"][k] = dict(big[0], f=[f + 1000 for f in big[0]["f"]])
+            assert not pairing.verify(prof, bad)["valido"]
+            checked += 1
+    assert checked > 0
+
+
+@pytest.mark.parametrize("method", methods.PRIMAL3)
+def test_method3_primal_reaches_the_optimum_of_small_instances(method):
+    rng = np.random.default_rng(17)
+    hits = 0
+    for trial in range(8):
+        prof = random_prof(rng, 8, n=30)
+        opt = brute(prof)
+        x0 = np.zeros(8, dtype=int)
+        x0[0] = 1
+        v0 = evaluate(prof, x0).value
+        if v0 >= opt:
+            continue
+        q = {"query_id": f"q{trial}", "K": opt - 1, "L0": v0, "testemunha_W2": {"x": list(x0)}}
+        other = {"query_id": "o", "testemunha_W2": {"x": list(rng.integers(0, 2, 8))}}
+        r = methods.run(method, prof, q, {"q": q, "o": other}, 3.0, 0, ".", "j")
+        assert r["falha"] is None and r["L"] <= opt
+        if r["veredito"] == "GO":
+            g = r["regra_GO"]
+            assert int(prof.w[(prof.A @ np.array(g["x"])) >= g["t"]].sum()) == g["valor"] == opt
+            hits += 1
+    assert hits >= 3
+
+
+def test_campaign_runs_method3(tmp_path):
+    from opf import campaign
+    from test_campaign import registry, worker_cmd
+    q, root = registry(tmp_path)
+    camp = str(tmp_path / "m3")
+    out = subprocess.run([sys.executable, "-m", "opf", "methods-plan", "--queries", q, "--out", camp, "--family", "3",
+                          "--order-seed", "3", "--root", root, "--primal-budget", "2", "--bound-budget", "4"],
+                         capture_output=True, text=True)
+    assert out.returncode == 0, out.stdout + out.stderr
+    c = campaign.Campaign(camp)
+    assert {j["metodo"] for j in c.plan} == set(methods.ALL3)
+    p = subprocess.run(worker_cmd(camp, "t0", "L1"), capture_output=True, text=True, timeout=1200)
+    assert p.returncode == 0, p.stdout + p.stderr
+    runs = c.collect()
+    assert len(runs) == len(c.plan) and all(r["falha"] is None for r in runs)
+    rep = subprocess.run([sys.executable, "-m", "opf", "methods-report", "--campaign", camp, "--queries", q,
+                          "--pilot-campaign", camp, "--prior", "--out", str(tmp_path / "r3.md")],
+                         capture_output=True, text=True)
+    assert rep.returncode == 0, rep.stdout + rep.stderr
+    assert "Method 3" in (tmp_path / "r3.md").read_text()
