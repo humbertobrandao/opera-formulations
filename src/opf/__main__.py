@@ -69,6 +69,11 @@
                                            D-sub-BR0, P3A, MX, Hamming primal and root diagnostics
     python -m opf study-report --campaign DIR [DIR]
                                            one table: verdicts, root bounds, column structure
+    python -m opf cores-plan --out DIR --order-seed N
+                                           joint-core test: SMOOTH, CORE-DIRECT, CORE-CERT on the open P/R
+                                           pilot queries, and E0 on every open query with m = 20
+    python -m opf cores-report --campaign DIR
+                                           one table per query against the pilot confrontation
     python -m opf pools-gate --archive DIR [--pools data/pools]
                                            gate of delivery 1b: retrained quantized P identical to the archive
 
@@ -730,6 +735,94 @@ def cmd_study_plan(args) -> int:
     return 0
 
 
+def cmd_cores_plan(args) -> int:
+    from . import campaign, cores
+    from .registry import read_jsonl
+    qs = read_jsonl(args.queries)
+    jobs = []
+    for q in cores.select_queries(qs):
+        jobs.append(campaign.job("SMOOTH", q["query_id"], 0, args.smooth_budget))
+        jobs.append(campaign.job("CORE-DIRECT", q["query_id"], 0, args.budget))
+        jobs.append(campaign.job("CORE-CERT", q["query_id"], 0, args.budget))
+    for q in cores.enumeration_queries(qs):
+        jobs.append(campaign.job("E0", q["query_id"], 0, args.e0_budget))
+    campaign.write_plan(args.out, args.queries, args.root, jobs, args.order_seed,
+                        meta={"tipo": "teste_nucleos", "pacote_sha256": cores.package_hash()})
+    say("cores-plan", f"{len(jobs)} job(s) written to {args.out}; package {cores.package_hash()[:12]}")
+    return 0
+
+
+def cmd_cores_report(args) -> int:
+    from . import campaign, cores, study
+    from .registry import read_jsonl
+    qs = {q["query_id"]: q for q in read_jsonl(args.queries)}
+    pilot = campaign.Campaign(args.pilot_campaign).collect()
+    truth = study.known_truth(pilot)
+    runs = campaign.Campaign(args.campaign).collect()
+    by = {(r["query_id"], r["metodo"]): r for r in runs}
+    best_dsub = {}
+    for r in pilot:
+        if r.get("metodo", "").startswith("D-sub") and r.get("veredito") in ("GO", "NO-GO"):
+            t = r.get("T_neg_s") if r["veredito"] == "NO-GO" else r.get("T_qualquer_s")
+            if t is not None and (r["query_id"] not in best_dsub or t < best_dsub[r["query_id"]][1]):
+                best_dsub[r["query_id"]] = (r["veredito"], t)
+
+    def e0_truth(qid):
+        e = by.get((qid, "E0"))
+        if e and e.get("completa") and e.get("U_estrela") is not None:
+            return ("GO" if e["U_estrela"] >= qs[qid]["K"] + 1 else "NO-GO"), e["t_enumeracao_s"]
+        return None, None
+
+    def cell(r):
+        if r is None:
+            return "-"
+        if r.get("falha"):
+            return "failure"
+        if r["veredito"] == "NO-GO":
+            return f"NO-GO {r['T_neg_s']:.0f}s"
+        if r["veredito"] == "GO":
+            return f"GO {r['T_qualquer_s']:.0f}s"
+        if r["metodo"] == "SMOOTH":
+            return f"L={r.get('L')} ({r.get('melhoria', 0):+d})"
+        return f"U-K={r['U'] - r['K']}" if r.get("U") is not None else "inc."
+    lines = ["| Query | Pilot truth | D-sub (pilot) | K | H_mon-K | L0 | SMOOTH | CORE-DIRECT | pair U-K | obstruction | "
+             "CORE-CERT | E0 |", "|---|---|---|---|---|---|---|---|---|---|---|---|"]
+    counts = {m: [0, 0] for m in cores.CORE_METHODS}
+    new = []
+    for qid in [q["query_id"] for q in cores.select_queries(list(qs.values()))]:
+        q = qs[qid]
+        d = by.get((qid, "CORE-DIRECT"))
+        e0, te0 = e0_truth(qid)
+        ds = best_dsub.get(qid)
+        for m in cores.CORE_METHODS:
+            r = by.get((qid, m))
+            if r and r["veredito"] in ("GO", "NO-GO") and (r.get("T_neg_s") or r.get("T_qualquer_s") or 1e9) <= 600:
+                counts[m][0] += 1
+                if truth.get(qid) is None:
+                    new.append(f"{q['rotulos'][0]}: {m} {r['veredito']}")
+            counts[m][1] += 1 if r else 0
+        ob = (d or {}).get("obstrucao") or {}
+        lines.append(f"| {q['rotulos'][0]} | {truth.get(qid) or '?'} | {'-' if ds is None else f'{ds[0]} {ds[1]:.0f}s'} | "
+                     f"{q['K']} | {'-' if q.get('limite_global') is None else q['limite_global'] - q['K']} | {q['L0']} | "
+                     f"{cell(by.get((qid, 'SMOOTH')))} | {cell(d)} | "
+                     f"{'-' if not d or d.get('U_pares') is None else d['U_pares'] - q['K']} | "
+                     f"{'-' if not ob else ('yes' if ob['inviabilidade_impossivel_no_acervo'] else 'no') + ' (' + str(ob['folga']) + ')'} | "
+                     f"{cell(by.get((qid, 'CORE-CERT')))} | {'-' if e0 is None else f'{e0} {te0:.0f}s'} |")
+    e0_rows = [r for r in runs if r["metodo"] == "E0"]
+    summary = [f"- {m}: decided {c[0]} of {c[1]} within 600 s" for m, c in counts.items()]
+    summary.append(f"- D-sub in the pilot: decided {sum(1 for q in cores.select_queries(list(qs.values())) if q['query_id'] in best_dsub)} of the same queries")
+    summary.append(f"- E0 (m = 20, every representation): complete {sum(1 for r in e0_rows if r.get('completa'))} of "
+                   f"{len(e0_rows)}; slowest {max([r['t_enumeracao_s'] for r in e0_rows] or [0]):.0f} s")
+    summary += ["- New decision on a query without pilot truth: " + n for n in new] or ["- No new decision on a query without pilot truth"]
+    md = "# Joint-core test on the open P/R pilot queries\n\n" + "\n".join(summary) + "\n\n" + "\n".join(lines) + "\n"
+    print(md)
+    os.makedirs(os.path.dirname(args.out) or ".", exist_ok=True)
+    with open(args.out, "w", encoding="utf-8") as fh:
+        fh.write(md)
+    say("cores-report", f"{len(runs)} record(s); table written to {args.out}")
+    return 0
+
+
 def cmd_study_report(args) -> int:
     from . import campaign
     with open(args.selection, encoding="utf-8") as fh:
@@ -756,8 +849,8 @@ def cmd_study_report(args) -> int:
         qid = q["query_id"]
         d = (by.get((qid, "DIAG-RAIZ", 1800.0)) or next((r for k, r in by.items() if k[0] == qid and k[1] == "DIAG-RAIZ"), None))
         e = next((r for k, r in by.items() if k[0] == qid and k[1] == "DIAG-ESTRUTURA"), None)
-        dd = d["diagnostico"] if d else {}
-        ee = e["diagnostico"] if e else {}
+        dd = d.get("diagnostico") or {} if d else {}
+        ee = e.get("diagnostico") or {} if e else {}
         frac = dd.get("fracao_da_distancia_eliminada")
         lines.append(f"| {q['grupo']} | {q['rotulo']} | {v(by.get((qid, 'D-sub-BR0', 600.0)))} | "
                      f"{v(by.get((qid, 'D-sub-BR0', 3600.0)))} | {v(by.get((qid, 'P3A', 600.0)))} | "
@@ -921,6 +1014,19 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--selection", default="results/estudo/consultas_teste.json")
     p.add_argument("--campaign", nargs="+", required=True)
     p.add_argument("--out", default="results/estudo/relatorio_estudo.md")
+    p = sub.add_parser("cores-plan", help="plan the joint-core test on the open pilot queries")
+    p.add_argument("--queries", default="results/pilot/queries.jsonl")
+    p.add_argument("--out", required=True)
+    p.add_argument("--order-seed", type=int, required=True)
+    p.add_argument("--budget", type=float, default=600.0)
+    p.add_argument("--smooth-budget", type=float, default=120.0)
+    p.add_argument("--e0-budget", type=float, default=1800.0)
+    p.add_argument("--root", default=".", help="root of the archived registers (not used by pool queries)")
+    p = sub.add_parser("cores-report", help="table of the joint-core test")
+    p.add_argument("--campaign", required=True)
+    p.add_argument("--queries", default="results/pilot/queries.jsonl")
+    p.add_argument("--pilot-campaign", default="results/campaigns/pilot-confronto")
+    p.add_argument("--out", default="results/nucleos/relatorio_nucleos.md")
     p = sub.add_parser("pilot-report", help="coverage, reference, conflicts, cost and gates of the pilot")
     p.add_argument("--campaign", required=True)
     p.add_argument("--queries", default="results/pilot/queries.jsonl")
@@ -939,7 +1045,8 @@ def main(argv: list[str] | None = None) -> int:
             "pools-gate": cmd_pools_gate, "pools-plan": cmd_pools_plan, "pilot-calibrate": cmd_pilot_calibrate,
             "pilot-screen-plan": cmd_pilot_screen_plan, "pilot-registry": cmd_pilot_registry,
             "pilot-report": cmd_pilot_report, "study-select": cmd_study_select, "study-plan": cmd_study_plan,
-            "study-report": cmd_study_report}[args.command](args)
+            "study-report": cmd_study_report, "cores-plan": cmd_cores_plan,
+            "cores-report": cmd_cores_report}[args.command](args)
 
 
 if __name__ == "__main__":

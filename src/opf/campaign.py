@@ -50,7 +50,8 @@ from .log import say
 from .registry import file_sha256, read_jsonl
 
 GUROBI_METHODS = {"S0", "S1", "S1-agressivo", "M-max", "P3", "P3+", "P3A", "MX", "PRIMAL-H6"}
-TIMED_METHODS = GUROBI_METHODS | {"D-sub", "D-sub-BR0", "D-sub-sem-poda", "CP-SAT"}
+TIMED_METHODS = GUROBI_METHODS | {"D-sub", "D-sub-BR0", "D-sub-sem-poda", "CP-SAT", "SMOOTH", "CORE-DIRECT",
+                                   "CORE-CERT"}
 UNTIMED_METHODS = {"E0", "POOL-arvores", "POOL-heterogeneo", "SCREEN", "DIAG-RAIZ", "DIAG-ESTRUTURA"}
 
 
@@ -339,7 +340,13 @@ def run_worker(camp_dir: str, worker: str, worker_class: str, launch: str, use_g
                 count += 1
                 say(tag, f"{j['job_id']} {j['metodo']} {q['rotulos'][0]}: {json.dumps({k: v for k, v in diag.items() if k != 'LP_trajetoria'})}")
                 continue
-            if j["metodo"] in configs:
+            if j["metodo"] in ("SMOOTH", "CORE-DIRECT", "CORE-CERT"):
+                from . import cores
+                cert_dir = os.path.join(camp.dir, "certificates")
+                os.makedirs(cert_dir, exist_ok=True)
+                rec = cores.run(j["metodo"], prof, q, j["orcamento_s"], j["semente"], cert_dir, j["job_id"])
+                rec.update(runner.provenance())
+            elif j["metodo"] in configs:
                 cert_dir = os.path.join(camp.dir, "certificates")
                 os.makedirs(cert_dir, exist_ok=True)
                 rec = runner.timed_dsub(prof, q, path, camp.info["consultas"], camp.info["hash_consultas"],
