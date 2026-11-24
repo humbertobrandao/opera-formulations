@@ -74,6 +74,10 @@
                                            pilot queries, and E0 on every open query with m = 20
     python -m opf cores-report --campaign DIR
                                            one table per query against the pilot confrontation
+    python -m opf methods-plan --out DIR --order-seed N
+                                           methods 1 and 2 of 24/11 on every open pilot query
+    python -m opf methods-report --campaign DIR [--prior DIR ...]
+                                           one report per method family, against the pilot and earlier tests
     python -m opf pools-gate --archive DIR [--pools data/pools]
                                            gate of delivery 1b: retrained quantized P identical to the archive
 
@@ -823,6 +827,106 @@ def cmd_cores_report(args) -> int:
     return 0
 
 
+def cmd_methods_plan(args) -> int:
+    from . import campaign, methods
+    from .registry import read_jsonl
+    jobs = []
+    for q in methods.plan_queries(read_jsonl(args.queries)):
+        for mth in methods.PRIMAL:
+            jobs.append(campaign.job(mth, q["query_id"], 0, args.primal_budget))
+        for mth in methods.BOUNDS:
+            jobs.append(campaign.job(mth, q["query_id"], 0, args.bound_budget))
+    campaign.write_plan(args.out, args.queries, args.root, jobs, args.order_seed,
+                        meta={"tipo": "metodos_1_e_2"})
+    say("methods-plan", f"{len(jobs)} job(s) written to {args.out}")
+    return 0
+
+
+def cmd_methods_report(args) -> int:
+    from . import campaign, methods, study
+    from .registry import read_jsonl
+    qs = {q["query_id"]: q for q in read_jsonl(args.queries)}
+    prior = campaign.Campaign(args.pilot_campaign).collect()
+    for c in args.prior:
+        prior += campaign.Campaign(c).collect()
+    truth = study.known_truth(prior)
+    for r in prior:                                    # complete enumerations of earlier tests
+        if r.get("metodo") == "E0" and r.get("completa") and r.get("U_estrela") is not None:
+            K = qs[r["query_id"]]["K"]
+            truth.setdefault(r["query_id"], "GO" if r["U_estrela"] >= K + 1 else "NO-GO")
+    runs = campaign.Campaign(args.campaign).collect()
+    by = {(r["query_id"], r["metodo"]): r for r in runs}
+    open_q = methods.plan_queries(list(qs.values()))
+    conflicts, new = [], {}
+    for r in runs:
+        t = truth.get(r["query_id"])
+        if r["veredito"] in ("GO", "NO-GO"):
+            if t and t != r["veredito"]:
+                conflicts.append(f"{qs[r['query_id']]['rotulos'][0]}: {r['metodo']} {r['veredito']} vs {t}")
+            if t is None:
+                new.setdefault(r["query_id"], []).append(f"{r['metodo']} {r['veredito']}")
+
+    def cell(r, key="L"):
+        if r is None:
+            return "-"
+        if r.get("falha"):
+            return "failure"
+        if r["veredito"] == "GO":
+            return f"GO {r['T_qualquer_s']:.1f}s ({r.get('estagio_GO')})"
+        if r["veredito"] == "NO-GO":
+            return f"NO-GO {r['T_neg_s']:.0f}s"
+        if key == "L":
+            return f"{r['L'] - r['K'] - 1:+d}"
+        return f"{r['U'] - r['K']}"
+    out = ["# Methods 1 and 2 on the open pilot queries", ""]
+    out.append("Primal cells: GO with time and stage, or L - (K + 1) (negative = still short). "
+               "Bound cells: NO-GO with time, or U - K.")
+    out.append("")
+    for fam, prim, bnd in (("Method 1 (200 to 1,024 classifiers)", ("M1-BLOCK-R", "M1-BLOCK-G", "M1-MARGIN"),
+                            ("M1-CARD",)),
+                           ("Method 2 (Jensen, pairs and triples)", ("M2-RELINK",), ("M2-JENSEN",))):
+        out += [f"## {fam}", ""]
+        for mth in prim + bnd:
+            rs = [by.get((q["query_id"], mth)) for q in open_q]
+            dec = [r for r in rs if r and r["veredito"] in ("GO", "NO-GO") and
+                   (r.get("T_qualquer_s") or r.get("T_neg_s") or 1e9) <= 600]
+            nw = [r for r in dec if truth.get(r["query_id"]) is None]
+            fails = sum(1 for r in rs if r and r.get("falha"))
+            out.append(f"- {mth}: decided {len(dec)} of {sum(1 for r in rs if r)}; new (no earlier truth) "
+                       f"{len(nw)}; failures {fails}")
+        out.append("")
+        head = "| Query | Truth before | K | L0 | archive | " + " | ".join(prim + bnd) + " | H_mon-K | NO-GO for every cost from |"
+        out += [head, "|" + "---|" * (head.count("|") - 1)]
+        for q in open_q:
+            qid = q["query_id"]
+            a = next((by.get((qid, mth)) for mth in prim if by.get((qid, mth))), None)
+            arch = "-" if not a or a.get("L_arquivo") is None else f"{a['L_arquivo'] - q['K'] - 1:+d}"
+            ext = [by.get((qid, mth), {}).get("custo_a_partir_do_qual_NO_GO") for mth in bnd]
+            ext = [e for e in ext if e is not None]
+            out.append(f"| {q['rotulos'][0]} | {truth.get(qid) or '?'} | {q['K']} | {q['L0'] - q['K'] - 1:+d} | {arch} | "
+                       + " | ".join(cell(by.get((qid, mth))) for mth in prim) + " | "
+                       + " | ".join(cell(by.get((qid, mth)), "U") for mth in bnd) + " | "
+                       + f"{'-' if q.get('limite_global') is None else q['limite_global'] - q['K']} | "
+                       + f"{min(ext) if ext else '-'} |")
+        out.append("")
+    out.append("## Conflicts with earlier truth")
+    out += [f"- {c}" for c in conflicts] or ["- none"]
+    out.append("")
+    out.append("## Queries decided for the first time")
+    out += [f"- {qs[q]['rotulos'][0]}: {', '.join(v)}" for q, v in new.items()] or ["- none"]
+    left = [q for q in open_q if truth.get(q["query_id"]) is None and q["query_id"] not in new]
+    out.append("")
+    out.append(f"Open queries without truth before: {sum(1 for q in open_q if truth.get(q['query_id']) is None)}; "
+               f"after: {len(left)}")
+    md = "\n".join(out) + "\n"
+    print(md)
+    os.makedirs(os.path.dirname(args.out) or ".", exist_ok=True)
+    with open(args.out, "w", encoding="utf-8") as fh:
+        fh.write(md)
+    say("methods-report", f"{len(runs)} record(s); report written to {args.out}")
+    return 0
+
+
 def cmd_study_report(args) -> int:
     from . import campaign
     with open(args.selection, encoding="utf-8") as fh:
@@ -1027,6 +1131,19 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--queries", default="results/pilot/queries.jsonl")
     p.add_argument("--pilot-campaign", default="results/campaigns/pilot-confronto")
     p.add_argument("--out", default="results/nucleos/relatorio_nucleos.md")
+    p = sub.add_parser("methods-plan", help="plan methods 1 and 2 on every open pilot query")
+    p.add_argument("--queries", default="results/pilot/queries.jsonl")
+    p.add_argument("--out", required=True)
+    p.add_argument("--order-seed", type=int, required=True)
+    p.add_argument("--primal-budget", type=float, default=120.0)
+    p.add_argument("--bound-budget", type=float, default=600.0)
+    p.add_argument("--root", default=".", help="root of the archived registers (not used by pool queries)")
+    p = sub.add_parser("methods-report", help="report of methods 1 and 2")
+    p.add_argument("--campaign", required=True)
+    p.add_argument("--queries", default="results/pilot/queries.jsonl")
+    p.add_argument("--pilot-campaign", default="results/campaigns/pilot-confronto")
+    p.add_argument("--prior", nargs="*", default=["results/campaigns/nucleos"])
+    p.add_argument("--out", default="results/metodos/relatorio_metodos.md")
     p = sub.add_parser("pilot-report", help="coverage, reference, conflicts, cost and gates of the pilot")
     p.add_argument("--campaign", required=True)
     p.add_argument("--queries", default="results/pilot/queries.jsonl")
@@ -1046,7 +1163,8 @@ def main(argv: list[str] | None = None) -> int:
             "pilot-screen-plan": cmd_pilot_screen_plan, "pilot-registry": cmd_pilot_registry,
             "pilot-report": cmd_pilot_report, "study-select": cmd_study_select, "study-plan": cmd_study_plan,
             "study-report": cmd_study_report, "cores-plan": cmd_cores_plan,
-            "cores-report": cmd_cores_report}[args.command](args)
+            "cores-report": cmd_cores_report, "methods-plan": cmd_methods_plan,
+            "methods-report": cmd_methods_report}[args.command](args)
 
 
 if __name__ == "__main__":
