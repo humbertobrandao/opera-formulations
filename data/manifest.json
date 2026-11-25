@@ -64,6 +64,55 @@
       "url": "https://archive.ics.uci.edu/static/public/350/default+of+credit+card+clients.zip",
       "bytes": 5539328,
       "sha256": "30c6be3abd8dcfd3e6096c828bad8c2f011238620f5369220bd60cfc82700933"
+    },
+    {
+      "dataset": "aps",
+      "file": "data/raw/aps/aps_failure_training_set.csv",
+      "url": "https://archive.ics.uci.edu/static/public/421/aps+failure+at+scania+trucks.zip",
+      "bytes": 44669194,
+      "sha256": "bb484302e3a3a1c8ef5e1f0129c4dc7cbd58f350867f95b575461ca21ab6b9da"
+    },
+    {
+      "dataset": "aps",
+      "file": "data/raw/aps/aps_failure_test_set.csv",
+      "url": "https://archive.ics.uci.edu/static/public/421/aps+failure+at+scania+trucks.zip",
+      "bytes": 11943558,
+      "sha256": "2cdf6f7661c7b4c63333c93cdec36a3a82350176b604a2312cf82799fb2712f3"
+    },
+    {
+      "dataset": "shoppers",
+      "file": "data/raw/shoppers/online_shoppers_intention.csv",
+      "url": "https://archive.ics.uci.edu/static/public/468/online+shoppers+purchasing+intention+dataset.zip",
+      "bytes": 1072063,
+      "sha256": "b3055ee355f59134d851d32641183cb4a8b45def7124d2f50442a042f358e0d9"
+    },
+    {
+      "dataset": "phishing",
+      "file": "data/raw/phishing/Training Dataset.arff",
+      "url": "https://archive.ics.uci.edu/static/public/327/phishing+websites.zip",
+      "bytes": 800920,
+      "sha256": "3bcf93b1612306537ee2737751f1bac185b2a77886ab376644c3bf0c7f7cb3e6"
+    },
+    {
+      "dataset": "churn",
+      "file": "data/raw/churn/churn.arff",
+      "url": "https://openml.org/data/v1/download/4965302/churn.arff",
+      "bytes": 412293,
+      "sha256": "6245b866e90138c5cdda040d2295c12c03fce552e881043ad0f6eed5feb63335"
+    },
+    {
+      "dataset": "htru2",
+      "file": "data/raw/htru2/HTRU_2.csv",
+      "url": "https://archive.ics.uci.edu/static/public/372/htru2.zip",
+      "bytes": 1730114,
+      "sha256": "b13b4d8929e96ecd196e464c1c8a454c3ac2ffa631015f6388957531a9923f59"
+    },
+    {
+      "dataset": "nomao",
+      "file": "data/raw/nomao/nomao.arff",
+      "url": "https://openml.org/data/v1/download/1592278/nomao.arff",
+      "bytes": 20200787,
+      "sha256": "94b4e6229e434d04fb61f081e547c95ec0bfa99e9ea9e880acd5276d13b972e6"
     }
   ]
 }
