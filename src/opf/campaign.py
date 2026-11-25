@@ -49,7 +49,9 @@ import numpy as np
 from .log import say
 from .registry import file_sha256, read_jsonl
 
-GUROBI_METHODS = {"S0", "S1", "S1-agressivo", "M-max", "P3", "P3+", "P3A", "MX", "PRIMAL-H6"}
+TRUTH_METHODS = {"T-DANO-C0", "T-DANO-C4", "T-DANO-C16", "T-DANO-C64", "T-DANO-C128", "T-DANO-W16",
+                 "T-DANO-W64", "T-DANO-W256", "T-DANO-LIVRE", "T-FNI", "T-MMAX"}
+GUROBI_METHODS = {"S0", "S1", "S1-agressivo", "M-max", "P3", "P3+", "P3A", "MX", "PRIMAL-H6"} | TRUTH_METHODS
 TIMED_METHODS = GUROBI_METHODS | {"D-sub", "D-sub-BR0", "D-sub-sem-poda", "CP-SAT", "SMOOTH", "CORE-DIRECT",
                                    "CORE-CERT", "M1-BLOCK-R", "M1-BLOCK-G", "M1-MARGIN", "M1-CARD",
                                    "M2-RELINK", "M2-JENSEN", "M3-EDITS", "M3-PORTFOLIO",
@@ -348,7 +350,12 @@ def run_worker(camp_dir: str, worker: str, worker_class: str, launch: str, use_g
                 count += 1
                 say(tag, f"{j['job_id']} {j['metodo']} {q['rotulos'][0]}: {json.dumps({k: v for k, v in diag.items() if k != 'LP_trajetoria'})}")
                 continue
-            if j["metodo"].startswith(("M1-", "M2-", "M3-", "M4-", "M5-")) or j["metodo"] == "SMOOTH-OPF":
+            if j["metodo"] in TRUTH_METHODS:
+                from . import truth
+                rec = truth.run(session, j["metodo"], prof, q, queries, j["orcamento_s"], j["semente"])
+                rec["grupo"] = j.get("grupo")
+                rec.update(runner.provenance())
+            elif j["metodo"].startswith(("M1-", "M2-", "M3-", "M4-", "M5-")) or j["metodo"] == "SMOOTH-OPF":
                 from . import methods
                 cert_dir = os.path.join(camp.dir, "certificates")
                 os.makedirs(cert_dir, exist_ok=True)

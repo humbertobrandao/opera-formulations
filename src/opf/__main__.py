@@ -848,6 +848,76 @@ def cmd_methods_plan(args) -> int:
     return 0
 
 
+def _truth_inputs(args):
+    from . import campaign, truth
+    from .registry import read_jsonl
+    qs = read_jsonl(args.queries)
+    Q = {q["query_id"]: q for q in qs}
+    prior = []
+    for c in [args.pilot_campaign] + list(args.prior):
+        prior += campaign.Campaign(c).collect()
+    return qs, Q, truth.known_truth(prior, Q)
+
+
+def cmd_truth_plan(args) -> int:
+    from . import campaign, truth
+    qs, Q, known = _truth_inputs(args)
+    jobs, hard, ctrl = truth.plan(qs, known, args.fni_budget, args.damage_budget, args.control_budget)
+    say("truth-plan", f"{len(hard)} open queries without truth: " + "; ".join(q["rotulos"][0] for q in hard))
+    say("truth-plan", "controls: " + "; ".join(f"{q['rotulos'][0]} ({known[q['query_id']]})" for q in ctrl))
+    campaign.write_plan(args.out, args.queries, args.root, jobs, args.order_seed, meta={"tipo": "verdade"})
+    say("truth-plan", f"{len(jobs)} job(s) written to {args.out}")
+    return 0
+
+
+def cmd_truth_report(args) -> int:
+    from . import campaign
+    qs, Q, known = _truth_inputs(args)
+    runs = campaign.Campaign(args.campaign).collect()
+    out = ["# Truth campaign (damage-bounded search, rejected-weight intervals, long M-max)", ""]
+    conflicts = [r for r in runs if r.get("veredito") in ("GO", "NO-GO") and known.get(r["query_id"])
+                 and known[r["query_id"]] != r["veredito"]]
+    out.append(f"Runs: {len(runs)}. Conflicts with earlier truth: {len(conflicts)}.")
+    for r in conflicts:
+        out.append(f"- CONFLICT {Q[r['query_id']]['rotulos'][0]} {r['metodo']} {r['veredito']} vs {known[r['query_id']]}")
+    out.append("")
+    for grp, title in (("quase_GO", "Near-GO queries at 1:1 (damage-bounded search)"),
+                       ("dificil", "Queries at 20:1 (rejected-weight intervals vs long M-max)"),
+                       ("controle", "Controls with known truth")):
+        rs = sorted((r for r in runs if r.get("grupo") == grp), key=lambda r: (Q[r["query_id"]]["rotulos"][0], r["metodo"]))
+        if not rs:
+            continue
+        out += [f"## {title}", "", "| Query | Method | Verdict | Time (s) | Details |", "|---|---|---|---|---|"]
+        for r in rs:
+            tm = r.get("T_qualquer_s") or r.get("T_neg_s") or r.get("t_total_s")
+            if r["metodo"] == "T-FNI":
+                det = (f"D={r.get('D')} Lmax={r.get('L_max')} excluded {100 * (r.get('fracao_excluida') or 0):.1f}% "
+                       f"intervals {len(r.get('intervalos') or [])} open {len(r.get('intervalos_abertos') or [])} best V-(K+1)="
+                       f"{(r.get('melhor_V') or 0) - r['K'] - 1:+d}")
+            elif r["metodo"] == "T-MMAX":
+                b = r.get("limite_final")
+                det = f"bound-K={'-' if b is None else round(b - r['K'])} nodes={r.get('nos')}"
+            else:
+                det = f"start L-(K+1)={(r.get('L_inicio') or 0) - r['K'] - 1:+d}"
+                if r["veredito"] == "GO":
+                    det += (f"; trees changed {r.get('arvores_alteradas')}, lost {r.get('perfis_perdidos')} profiles "
+                            f"(weight {r.get('peso_perdido')}), corrected {r.get('perfis_corrigidos')} (weight {r.get('peso_corrigido')})")
+                elif r.get("vizinhanca_excluida"):
+                    det += "; neighborhood excluded (infeasible)"
+            fail = f" ({r['falha']})" if r.get("falha") else ""
+            out.append(f"| {Q[r['query_id']]['rotulos'][0]} | {r['metodo']} | {r['veredito']}{fail} | "
+                       f"{'-' if tm is None else f'{tm:.0f}'} | {det} |")
+        out.append("")
+    new = sorted({Q[r["query_id"]]["rotulos"][0] + " " + r["veredito"] for r in runs
+                  if r.get("veredito") in ("GO", "NO-GO") and r["query_id"] not in known})
+    out += ["## New truths", ""] + ([f"- {n}" for n in new] or ["- none"]) + [""]
+    os.makedirs(os.path.dirname(args.out) or ".", exist_ok=True)
+    with open(args.out, "w", encoding="utf-8") as fh:
+        fh.write("\n".join(out))
+    print("\n".join(out))
+    return 0
+
+
 def cmd_methods_report(args) -> int:
     from . import campaign, methods, study
     from .registry import read_jsonl
@@ -1167,6 +1237,23 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--pilot-campaign", default="results/campaigns/pilot-confronto")
     p.add_argument("--prior", nargs="*", default=["results/campaigns/nucleos"])
     p.add_argument("--out", default="results/metodos/relatorio_metodos.md")
+    for name, hlp in (("truth-plan", "plan the truth campaign on the open queries without truth"),
+                      ("truth-report", "report of the truth campaign")):
+        p = sub.add_parser(name, help=hlp)
+        p.add_argument("--queries", default="results/pilot/queries.jsonl")
+        p.add_argument("--pilot-campaign", default="results/campaigns/pilot-confronto")
+        p.add_argument("--prior", nargs="*", default=["results/campaigns/nucleos", "results/campaigns/metodos",
+                                                      "results/campaigns/final"])
+        if name == "truth-plan":
+            p.add_argument("--out", required=True)
+            p.add_argument("--order-seed", type=int, required=True)
+            p.add_argument("--fni-budget", type=float, default=3600.0)
+            p.add_argument("--damage-budget", type=float, default=1800.0)
+            p.add_argument("--control-budget", type=float, default=600.0)
+            p.add_argument("--root", default=".")
+        else:
+            p.add_argument("--campaign", required=True)
+            p.add_argument("--out", default="results/verdade/relatorio_verdade.md")
     p = sub.add_parser("pilot-report", help="coverage, reference, conflicts, cost and gates of the pilot")
     p.add_argument("--campaign", required=True)
     p.add_argument("--queries", default="results/pilot/queries.jsonl")
@@ -1187,7 +1274,8 @@ def main(argv: list[str] | None = None) -> int:
             "pilot-report": cmd_pilot_report, "study-select": cmd_study_select, "study-plan": cmd_study_plan,
             "study-report": cmd_study_report, "cores-plan": cmd_cores_plan,
             "cores-report": cmd_cores_report, "methods-plan": cmd_methods_plan,
-            "methods-report": cmd_methods_report}[args.command](args)
+            "methods-report": cmd_methods_report, "truth-plan": cmd_truth_plan,
+            "truth-report": cmd_truth_report}[args.command](args)
 
 
 if __name__ == "__main__":
