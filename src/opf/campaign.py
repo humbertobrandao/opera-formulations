@@ -53,7 +53,8 @@ GUROBI_METHODS = {"S0", "S1", "S1-agressivo", "M-max", "P3", "P3+", "P3A", "MX",
 TIMED_METHODS = GUROBI_METHODS | {"D-sub", "D-sub-BR0", "D-sub-sem-poda", "CP-SAT", "SMOOTH", "CORE-DIRECT",
                                    "CORE-CERT", "M1-BLOCK-R", "M1-BLOCK-G", "M1-MARGIN", "M1-CARD",
                                    "M2-RELINK", "M2-JENSEN", "M3-EDITS", "M3-PORTFOLIO",
-                                   "M3-PAIRING"}
+                                   "M3-PAIRING", "M4-PAIRJ", "M5-LIFT", "M5-BALL3", "D-sub-SPARSE",
+                                   "SMOOTH-OPF", "E0-T"}
 UNTIMED_METHODS = {"E0", "POOL-arvores", "POOL-heterogeneo", "SCREEN", "DIAG-RAIZ", "DIAG-ESTRUTURA"}
 
 
@@ -278,7 +279,7 @@ def run_worker(camp_dir: str, worker: str, worker_class: str, launch: str, use_g
         if any(j["metodo"] in ("P3", "P3+") for j in mine):
             from . import p3
             p3.warm_up()
-        if any(j["metodo"] in ("M1-CARD", "M2-JENSEN", "M3-PAIRING") for j in mine):
+        if any(j["metodo"] in ("M1-CARD", "M2-JENSEN", "M3-PAIRING", "M4-PAIRJ", "M5-LIFT") for j in mine):
             from . import pairing, slab
             slab.warm_up()
             pairing.warm_up()
@@ -291,6 +292,7 @@ def run_worker(camp_dir: str, worker: str, worker_class: str, launch: str, use_g
              f"Gurobi {'session open (' + str(lic) + ')' if session else 'no'}; launch {launch}")
     cache = InstanceCache(camp, queries)
     configs = {"D-sub": DsubConfig("BR1"), "D-sub-BR0": DsubConfig("BR0"),
+               "D-sub-SPARSE": DsubConfig("BR0", engine="sparse"),
                "D-sub-sem-poda": DsubConfig("BR0", pair_pruning=False)}
     count = 0
     try:
@@ -346,7 +348,7 @@ def run_worker(camp_dir: str, worker: str, worker_class: str, launch: str, use_g
                 count += 1
                 say(tag, f"{j['job_id']} {j['metodo']} {q['rotulos'][0]}: {json.dumps({k: v for k, v in diag.items() if k != 'LP_trajetoria'})}")
                 continue
-            if j["metodo"].startswith(("M1-", "M2-", "M3-")):
+            if j["metodo"].startswith(("M1-", "M2-", "M3-", "M4-", "M5-")) or j["metodo"] == "SMOOTH-OPF":
                 from . import methods
                 cert_dir = os.path.join(camp.dir, "certificates")
                 os.makedirs(cert_dir, exist_ok=True)
@@ -366,13 +368,20 @@ def run_worker(camp_dir: str, worker: str, worker_class: str, launch: str, use_g
                                         cert_dir, verifier, configs[j["metodo"]], budget=j["orcamento_s"],
                                         order=j["ordem"], t_inic=t_inic)
                 rec["metodo"] = j["metodo"]
-            elif j["metodo"] == "E0":
+            elif j["metodo"] in ("E0", "E0-T"):
                 from .evaluate import enumerate_all
                 e = enumerate_all(prof, time_limit=j["orcamento_s"])
-                rec = {"metodo": "E0", "query_id": j["query_id"],
+                rec = {"metodo": j["metodo"], "query_id": j["query_id"],
                        "U_estrela": None if e.optimum is None else int(e.optimum.value),
                        "completa": bool(e.completed), "selecoes_avaliadas": int(e.selections),
                        "t_enumeracao_s": e.seconds, "veredito": None}
+                if j["metodo"] == "E0-T" and e.completed and e.optimum is not None:
+                    go = int(e.optimum.value) >= int(q["K"]) + 1
+                    rec.update(veredito="GO" if go else "NO-GO", K=int(q["K"]),
+                               T_qualquer_s=e.seconds if go else None, T_neg_s=None if go else e.seconds,
+                               regra_GO={"x": list(map(int, e.optimum.x)), "t": int(e.optimum.t),
+                                         "valor": int(e.optimum.value)} if go else None,
+                               dentro_do_orcamento=e.seconds <= j["orcamento_s"])
                 rec.update(runner.provenance())
             else:
                 rec = runner.timed_solver(j["metodo"], prof, q, camp.info["hash_consultas"], j["semente"],

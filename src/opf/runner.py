@@ -67,7 +67,7 @@ def warm_up() -> float:
     """Load every compiled routine of the D-sub on a fixed toy instance."""
     t = time.perf_counter()
     prof = profiles_from_weights(np.array([[6, 6], [10, 2], [2, 10]]), np.array([1, -1, -1]))
-    for cfg in (dsub.DsubConfig("BR1"), dsub.DsubConfig("BR0", False)):
+    for cfg in (dsub.DsubConfig("BR1"), dsub.DsubConfig("BR0", False), dsub.DsubConfig("BR0", engine="sparse")):
         dsub.run(prof, 0, None, cfg)
     return time.perf_counter() - t
 

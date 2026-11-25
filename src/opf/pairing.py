@@ -248,3 +248,112 @@ def warm_up() -> None:
     r = bound(prof, K=-10 ** 9, time_limit=0.3, max_rounds=2)
     if r["certificado"]:
         verify(prof, r["certificado"])
+
+
+# ------------------------------------------------------------------ method 4: Jensen on the contrasts
+# (method 4 of 25/11/2026, "NO-GO with asymmetric costs"; our implementation from its description)
+#
+# For a matched pair with contrasts d_j = A_pj - A_nj, Jensen over a uniform pair
+# (or triple) of columns of S gives 1[s_p > s_n] <= mean over pairs {j, h} in S of
+# [1 + (d_j + d_h) / (2D)]_+ (and the same with triples). Summing over the
+# mixture, for q >= 3 the bound is unm + max over triangles of the mean of its
+# three pair prices, or of its direct triple price; q <= 2 is the exact head.
+# Integers: the scale is S = 6 * Dmax * T; a pair term enters as
+# 3 [2D + d_j + d_h]_+ (Dmax / D), a triple term as 2 [3D + d_j + d_h + d_l]_+ (Dmax / D).
+
+
+@nb.njit(cache=True)
+def _contrast_pairs(dmat, coef, D2):
+    """B[j, h] = sum_r coef_r * 3 * [2 D_r + d_rj + d_rh]_+ (one row r per matched pair)."""
+    R, m = dmat.shape
+    B = np.zeros((m, m), dtype=np.int64)
+    for r in range(R):
+        for j in range(m):
+            for h in range(j + 1, m):
+                v = D2[r] + dmat[r, j] + dmat[r, h]
+                if v > 0:
+                    B[j, h] += coef[r] * 3 * v
+    return B
+
+
+@nb.njit(cache=True)
+def _contrast_triangles(dmat, coef, D3, B, target, cap):
+    R, m = dmat.shape
+    best = -1
+    done = 0
+    complete = True
+    for j in range(m):
+        for h in range(j + 1, m):
+            for g in range(h + 1, m):
+                p = B[j, h] + B[j, g] + B[h, g]
+                if p > target:
+                    if cap < 0 or done < cap:
+                        v = 0
+                        for r in range(R):
+                            t = D3[r] + dmat[r, j] + dmat[r, h] + dmat[r, g]
+                            if t > 0:
+                                v += coef[r] * 2 * t
+                        done += 1
+                        p = min(p, 3 * v)
+                    else:
+                        complete = False
+                if p > best:
+                    best = p
+    return best, done, complete
+
+
+def _contrast_data(prof, cert):
+    A = prof.A.astype(np.int64)
+    Dmax = max(s["D"] for s in cert["estrategias"])
+    rows, coefs, D2, D3 = [], [], [], []
+    unm = 0
+    H = int(prof.w[prof.w > 0].sum())
+    T = sum(int(s["peso"]) for s in cert["estrategias"])
+    for s in cert["estrategias"]:
+        k, D = int(s["peso"]), int(s["D"])
+        f = np.array(s["f"], dtype=np.int64)
+        unm += k * (H - int(f.sum()))
+        if len(f) == 0 or k == 0:
+            continue
+        p, n = np.array(s["p"], dtype=np.int64), np.array(s["n"], dtype=np.int64)
+        rows.append(A[p] - A[n])
+        coefs.append(f * k * (Dmax // D))
+        D2.append(np.full(len(f), 2 * D, dtype=np.int64))
+        D3.append(np.full(len(f), 3 * D, dtype=np.int64))
+    if rows:
+        dmat = np.ascontiguousarray(np.vstack(rows))
+        coef, D2, D3 = np.concatenate(coefs), np.concatenate(D2), np.concatenate(D3)
+    else:
+        dmat = np.zeros((0, prof.m), dtype=np.int64)
+        coef = D2 = D3 = np.zeros(0, dtype=np.int64)
+    return dmat, coef, D2, D3, unm, T, Dmax
+
+
+def contrast_bound(prof, cert, K, head_value, cap=20_000) -> dict:
+    """U for q >= 3 by pairs and triples of columns on the contrasts of the
+    mixture in cert, combined with the exact head; scaled integers throughout."""
+    dmat, coef, D2, D3, unm, T, Dmax = _contrast_data(prof, cert)
+    S = 6 * Dmax * T
+    B = _contrast_pairs(dmat, coef, D2)
+    target = 3 * ((K + 1) * S - 6 * Dmax * unm) - 1          # pair-sum units: 3 * S * (V - unm)
+    best, done, complete = _contrast_triangles(dmat, coef, D3, B, target, cap)
+    num = 3 * 6 * Dmax * unm + best
+    U3 = num // (3 * S)
+    const = max(0, int(prof.w.sum()))
+    U = max(const, head_value, U3)
+    return {"U_contraste": int(U), "U_q3_contraste": int(U3), "trincas_diretas": int(done),
+            "trincas_completas": bool(complete), "limite_trincas": cap}
+
+
+def verify_contrast(prof, cert, K, head_value, claimed) -> dict:
+    v = verify(prof, dict(cert, U=cert.get("U_pareamento", cert["U"])))
+    if not v["valido"]:
+        return v
+    from .slab import head
+    if head(prof)["valor"] != head_value:
+        return {"valido": False, "motivo": "head"}
+    r = contrast_bound(prof, cert, K, head_value, cap=-1)
+    U = min(v["U"], r["U_contraste"])
+    if U > claimed:
+        return {"valido": False, "motivo": f"recomputed {U} > claimed {claimed}"}
+    return {"valido": True, "U": int(U)}

@@ -28,12 +28,16 @@ PRIMAL = ("M1-BLOCK-R", "M1-BLOCK-G", "M1-MARGIN", "M2-RELINK")
 BOUNDS = ("M1-CARD", "M2-JENSEN")
 PRIMAL3 = ("M3-EDITS", "M3-PORTFOLIO")
 BOUNDS3 = ("M3-PAIRING",)
+PRIMAL_FINAL = ("M3-EDITS", "M3-PORTFOLIO", "M5-BALL3", "SMOOTH-OPF")
+BOUNDS_FINAL = ("M3-PAIRING", "M4-PAIRJ", "M5-LIFT", "D-sub-SPARSE")
 ALL = PRIMAL + BOUNDS
 ALL3 = PRIMAL3 + BOUNDS3
 FAMILY = {"M1-BLOCK-R": "metodo1", "M1-BLOCK-G": "metodo1", "M1-MARGIN": "metodo1", "M1-CARD": "metodo1",
           "M2-RELINK": "metodo2", "M2-JENSEN": "metodo2", "M3-EDITS": "metodo3", "M3-PORTFOLIO": "metodo3",
-          "M3-PAIRING": "metodo3"}
-STAGES = {"M1-CARD": ("affine",), "M2-JENSEN": ("hinge", "pairs", "triples")}
+          "M3-PAIRING": "metodo3", "M4-PAIRJ": "metodo4", "M5-LIFT": "metodo5", "M5-BALL3": "metodo5",
+          "D-sub-SPARSE": "metodo5", "SMOOTH-OPF": "suavizada", "E0-T": "enumeracao"}
+STAGES = {"M1-CARD": ("affine",), "M2-JENSEN": ("hinge", "pairs", "triples"),
+          "M5-LIFT": ("hinge", "pairs", "triples")}
 
 
 def _base(method, q, budget, seed):
@@ -80,6 +84,11 @@ def run_primal(method, prof, q, queries, budget, seed) -> dict:
                 info["bloco"] = ls.block_search(prof, tr.x, tr, deadline, rng, "guided")
         elif method == "M2-RELINK":
             info = ls.relink_search(prof, st["guias"], tr, deadline)
+        elif method == "M5-BALL3":
+            info = ls.ball_search(prof, tr, deadline, radius=3)
+        elif method == "SMOOTH-OPF":
+            from . import smooth
+            info = smooth.run(prof, tr, deadline, rng)
         elif method in ("M3-EDITS", "M3-PORTFOLIO"):
             from . import portfolio
             info = portfolio.run(prof, tr, st["guias"], deadline, rng, full=method == "M3-PORTFOLIO")
@@ -105,7 +114,7 @@ def run_bound(method, prof, q, budget, seed, cert_dir, job_id) -> dict:
     t0 = time.perf_counter()
     rec = _base(method, q, budget, seed)
     K = int(q["K"])
-    r = slab.bound(prof, K, STAGES[method], time_limit=budget)
+    r = slab.bound(prof, K, STAGES[method], time_limit=budget, lift_share=0.4 if method == "M5-LIFT" else 0.0)
     t1 = time.perf_counter()
     ver = slab.verify(prof, r["certificado"])
     t_ver = time.perf_counter() - t1
@@ -130,19 +139,30 @@ def run_bound(method, prof, q, budget, seed, cert_dir, job_id) -> dict:
     return rec
 
 
-def run_pairing(prof, q, budget, seed, cert_dir, job_id) -> dict:
+def run_pairing(prof, q, budget, seed, cert_dir, job_id, method="M3-PAIRING") -> dict:
     import gzip
     import json
     import os
 
     from . import pairing, slab
     t0 = time.perf_counter()
-    rec = _base("M3-PAIRING", q, budget, seed)
+    rec = _base(method, q, budget, seed)
     K = int(q["K"])
     hv = slab.head(prof)["valor"] if prof.m >= 3 else None
-    r = pairing.bound(prof, K, time_limit=max(1.0, budget - (time.perf_counter() - t0)), head_value=hv)
+    share = 0.6 if method == "M4-PAIRJ" else 1.0
+    r = pairing.bound(prof, K, time_limit=max(1.0, share * budget - (time.perf_counter() - t0)), head_value=hv)
+    if method == "M4-PAIRJ" and r["certificado"] and hv is not None and r["U"] > K:
+        c = pairing.contrast_bound(prof, r["certificado"], K, hv)
+        r["U_M3"] = r["U"]
+        r.update(c)
+        r["U"] = min(r["U"], c["U_contraste"])
+        r["certificado"]["U_pareamento"] = r["certificado"]["U"]
+        r["certificado"]["contraste"] = True
     t1 = time.perf_counter()
-    ver = pairing.verify(prof, r["certificado"]) if r["certificado"] else {"valido": True, "U": r["U"]}
+    if r["certificado"] and r["certificado"].get("contraste"):
+        ver = pairing.verify_contrast(prof, r["certificado"], K, hv, r["U"])
+    else:
+        ver = pairing.verify(prof, r["certificado"]) if r["certificado"] else {"valido": True, "U": r["U"]}
     t_ver = time.perf_counter() - t1
     total = time.perf_counter() - t0
     U = r["U"]
@@ -156,7 +176,7 @@ def run_pairing(prof, q, budget, seed, cert_dir, job_id) -> dict:
         return rec
     if U <= K:
         rec.update(veredito="NO-GO", T_neg_s=total, dentro_do_orcamento=total <= budget)
-        with gzip.open(os.path.join(cert_dir, f"{job_id}-M3-PAIRING.json.gz"), "wt") as fh:
+        with gzip.open(os.path.join(cert_dir, f"{job_id}-{method}.json.gz"), "wt") as fh:
             json.dump(r["certificado"], fh)
     else:
         rec["dentro_do_orcamento"] = total <= budget + 60.0
@@ -164,13 +184,17 @@ def run_pairing(prof, q, budget, seed, cert_dir, job_id) -> dict:
 
 
 def run(method, prof, q, queries, budget, seed, cert_dir, job_id) -> dict:
-    if method == "M3-PAIRING":
-        return run_pairing(prof, q, budget, seed, cert_dir, job_id)
-    if method in PRIMAL or method in PRIMAL3:
+    if method in ("M3-PAIRING", "M4-PAIRJ"):
+        return run_pairing(prof, q, budget, seed, cert_dir, job_id, method)
+    if method in PRIMAL or method in PRIMAL3 or method in ("M5-BALL3", "SMOOTH-OPF"):
         return run_primal(method, prof, q, queries, budget, seed)
-    if method in BOUNDS:
+    if method in BOUNDS or method == "M5-LIFT":
         return run_bound(method, prof, q, budget, seed, cert_dir, job_id)
     raise ValueError(method)
+
+
+def enumeration_queries(queries: list[dict]) -> list[dict]:
+    return [q for q in plan_queries(queries) if int(q.get("m") or 0) == 20]
 
 
 def plan_queries(queries: list[dict]) -> list[dict]:

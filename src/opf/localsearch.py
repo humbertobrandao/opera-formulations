@@ -290,3 +290,45 @@ def relink_search(prof, guides, tr: Tracker, deadline) -> dict:
         if tr.best > before:
             polish()
     return info
+
+
+def ball_search(prof, tr: Tracker, deadline, radius=3, batch=256) -> dict:
+    """(method 5) Exact best rule of the Hamming ball of the given radius around
+    the incumbent, repeated while it improves; a ball cut by the time limit is
+    recorded as incomplete."""
+    import itertools
+    m = prof.m
+    info = {"bolas": 0, "avaliacoes": 0, "bola_completa": True}
+    while time.perf_counter() < deadline and not tr.go:
+        x = tr.x.copy()
+        s = prof.A @ x
+        D = prof.A * (1 - 2 * x)[None, :]
+        best = (tr.best, None, None)
+        complete = True
+        for r in range(1, radius + 1):
+            combos = itertools.combinations(range(m), r)
+            while True:
+                chunk = list(itertools.islice(combos, batch))
+                if not chunk:
+                    break
+                if time.perf_counter() >= deadline:
+                    complete = False
+                    break
+                C = np.array(chunk, dtype=np.int64)
+                S = s[:, None] + D[:, C].sum(axis=2)
+                v, t = values_of(S, prof.w, prof.Q)
+                info["avaliacoes"] += len(C)
+                k = int(np.argmax(v))
+                if v[k] > best[0]:
+                    best = (int(v[k]), C[k], int(t[k]))
+            if not complete:
+                break
+        info["bolas"] += 1
+        info["bola_completa"] = complete
+        if best[1] is None:
+            info["bola_maxima_final"] = int(tr.best)
+            return info
+        y = x.copy()
+        y[best[1]] = 1 - y[best[1]]
+        tr.offer(y, best[0], best[2], f"ball-{radius}")
+    return info

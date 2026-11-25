@@ -54,16 +54,22 @@ class DsubConfig:
     branching: str = "BR1"            # "BR1" or "BR0"
     pair_pruning: bool = True         # False: ablation without regional pair pruning
     candidates: int = 4               # candidate columns of BR1
+    engine: str = "dense"             # "dense" (pair matrix) or "sparse" (opf.dsub_sparse)
 
     def __post_init__(self):
         if self.branching not in ("BR1", "BR0"):
             raise ValueError("branching must be BR1 or BR0")
+        if self.engine not in ("dense", "sparse"):
+            raise ValueError("engine must be dense or sparse")
+        if self.engine == "sparse" and (self.branching != "BR0" or not self.pair_pruning):
+            raise ValueError("the sparse engine uses BR0 with pair pruning")
         if not self.pair_pruning and self.branching != "BR0":
             raise ValueError("the ablation without regional pair pruning uses BR0")
 
     @property
     def name(self) -> str:
-        return f"{self.branching}" + ("" if self.pair_pruning else "-sem-poda-par")
+        return (f"{self.branching}" + ("" if self.pair_pruning else "-sem-poda-par")
+                + ("-sparse" if self.engine == "sparse" else ""))
 
 
 @dataclass
@@ -151,6 +157,10 @@ def run(prof: Profiles, K: int, witness: Rule | None, config: DsubConfig = DsubC
         time_limit: float | None = None, certificate: str | None = None, query_id: str = "",
         hash_instancia: str = "", certificate_cap: int = DEFAULT_CERTIFICATE_CAP) -> DsubResult:
     """Decide the query on prof. The time limit counts preparation and search."""
+    if config.engine == "sparse":
+        from . import dsub_sparse
+        return dsub_sparse.run(prof, K, witness, time_limit=time_limit, certificate=certificate,
+                               query_id=query_id, hash_instancia=hash_instancia)
     clock = time.perf_counter()
     deadline = None if time_limit is None else clock + time_limit
     res = DsubResult("INCONCLUSIVO")

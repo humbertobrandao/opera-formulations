@@ -831,14 +831,19 @@ def cmd_methods_plan(args) -> int:
     from . import campaign, methods
     from .registry import read_jsonl
     jobs = []
-    prim, bnd = ((methods.PRIMAL, methods.BOUNDS) if args.family == "12" else (methods.PRIMAL3, methods.BOUNDS3))
-    for q in methods.plan_queries(read_jsonl(args.queries)):
+    prim, bnd = {"12": (methods.PRIMAL, methods.BOUNDS), "3": (methods.PRIMAL3, methods.BOUNDS3),
+                 "final": (methods.PRIMAL_FINAL, methods.BOUNDS_FINAL)}[args.family]
+    qs = read_jsonl(args.queries)
+    for q in methods.plan_queries(qs):
         for mth in prim:
             jobs.append(campaign.job(mth, q["query_id"], 0, args.primal_budget))
         for mth in bnd:
             jobs.append(campaign.job(mth, q["query_id"], 0, args.bound_budget))
+    if args.family == "final":
+        for q in methods.enumeration_queries(qs):
+            jobs.append(campaign.job("E0-T", q["query_id"], 0, args.e0_budget))
     campaign.write_plan(args.out, args.queries, args.root, jobs, args.order_seed,
-                        meta={"tipo": "metodos_1_e_2" if args.family == "12" else "metodo_3"})
+                        meta={"tipo": {"12": "metodos_1_e_2", "3": "metodo_3", "final": "metodos_3_a_5"}[args.family]})
     say("methods-plan", f"{len(jobs)} job(s) written to {args.out}")
     return 0
 
@@ -872,12 +877,16 @@ def cmd_methods_report(args) -> int:
     def cell(r, key="L"):
         if r is None:
             return "-"
-        if r.get("falha"):
+        if r.get("falha") and r.get("falha") != "limite_de_busca":
             return "failure"
         if r["veredito"] == "GO":
-            return f"GO {r['T_qualquer_s']:.1f}s ({r.get('estagio_GO')})"
+            return f"GO {r['T_qualquer_s']:.1f}s ({r.get('estagio_GO') or r['metodo']})"
         if r["veredito"] == "NO-GO":
             return f"NO-GO {r['T_neg_s']:.0f}s"
+        if r["metodo"].startswith("D-sub"):
+            return f"inc. ({int(r.get('nos') or 0)} nodes)"
+        if r["metodo"].startswith("E0"):
+            return "incomplete"
         if key == "L":
             return f"{r['L'] - r['K'] - 1:+d}"
         return f"{r['U'] - r['K']}"
@@ -889,7 +898,11 @@ def cmd_methods_report(args) -> int:
                             ("M1-CARD",)),
                            ("Method 2 (Jensen, pairs and triples)", ("M2-RELINK",), ("M2-JENSEN",)),
                            ("Method 3 (joint scale: residual edits, portfolio, cross-class pairings)",
-                            ("M3-EDITS", "M3-PORTFOLIO"), ("M3-PAIRING",))):
+                            ("M3-EDITS", "M3-PORTFOLIO"), ("M3-PAIRING",)),
+                           ("Method 4 (NO-GO: pairings with Jensen on the contrasts)", (), ("M4-PAIRJ",)),
+                           ("Method 5 (bottlenecks: radius-3 ball, quartet lifting, sparse D-sub)",
+                            ("M5-BALL3",), ("M5-LIFT", "D-sub-SPARSE")),
+                           ("Smoothed search in our code and timed enumeration", ("SMOOTH-OPF",), ("E0-T",))):
         if not any(r["metodo"] in prim + bnd for r in runs):
             continue
         out += [f"## {fam}", ""]
@@ -898,7 +911,7 @@ def cmd_methods_report(args) -> int:
             dec = [r for r in rs if r and r["veredito"] in ("GO", "NO-GO") and
                    (r.get("T_qualquer_s") or r.get("T_neg_s") or 1e9) <= 600]
             nw = [r for r in dec if truth.get(r["query_id"]) is None]
-            fails = sum(1 for r in rs if r and r.get("falha"))
+            fails = sum(1 for r in rs if r and r.get("falha") and r.get("falha") != "limite_de_busca")
             out.append(f"- {mth}: decided {len(dec)} of {sum(1 for r in rs if r)}; new (no earlier truth) "
                        f"{len(nw)}; failures {fails}")
         out.append("")
@@ -1144,7 +1157,9 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--order-seed", type=int, required=True)
     p.add_argument("--primal-budget", type=float, default=120.0)
     p.add_argument("--bound-budget", type=float, default=600.0)
-    p.add_argument("--family", choices=("12", "3"), default="12", help="methods 1 and 2, or method 3")
+    p.add_argument("--family", choices=("12", "3", "final"), default="12",
+                   help="methods 1 and 2; method 3; or the final round (methods 3 to 5, smoothing, timed E0)")
+    p.add_argument("--e0-budget", type=float, default=1800.0)
     p.add_argument("--root", default=".", help="root of the archived registers (not used by pool queries)")
     p = sub.add_parser("methods-report", help="report of methods 1 and 2")
     p.add_argument("--campaign", nargs="+", required=True)

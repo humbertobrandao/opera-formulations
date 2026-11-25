@@ -239,3 +239,28 @@ def test_verifier_serve_process_answers_requests(tmp_path):
     finally:
         p.stdin.close()
         p.wait(timeout=30)
+
+
+def test_sparse_engine_gives_the_same_answers_and_valid_certificates(tmp_path):
+    rng = np.random.default_rng(71)
+    cfg = dsub.DsubConfig("BR0", engine="sparse")
+    for _ in range(150):
+        check_answers(random_profiles(rng), str(tmp_path), cfg)
+    for _ in range(15):
+        A = rng.integers(0, 6, size=(int(rng.integers(10, 30)), 12))
+        w = rng.integers(1, 4, size=A.shape[0]) * rng.choice([-1, 1], size=A.shape[0])
+        check_answers(profiles_from_weights(A, w), str(tmp_path), cfg)
+
+
+def test_sparse_engine_separates_new_arcs_inside_subcubes():
+    rng = np.random.default_rng(5)
+    arcs = 0
+    for _ in range(10):
+        A = rng.integers(0, 6, size=(25, 12))
+        w = rng.integers(1, 4, size=25) * rng.choice([-1, 1], size=25)
+        prof = profiles_from_weights(A, w)
+        u = enumerate_all(prof).optimum.value
+        r = dsub.run(prof, u, None, dsub.DsubConfig("BR0", engine="sparse"))
+        assert r.verdict == "NO-GO"
+        arcs += r.separated_arcs
+    assert arcs > 0

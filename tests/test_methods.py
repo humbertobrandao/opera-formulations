@@ -231,3 +231,103 @@ def test_campaign_runs_method3(tmp_path):
                          capture_output=True, text=True)
     assert rep.returncode == 0, rep.stdout + rep.stderr
     assert "Method 3" in (tmp_path / "r3.md").read_text()
+
+
+def test_quartet_lifting_stays_above_the_optimum_and_is_verified():
+    rng = np.random.default_rng(23)
+    lifted = 0
+    for _ in range(25):
+        prof = random_prof(rng, int(rng.integers(5, 9)), n=24)
+        if prof.N == 0:
+            continue
+        opt = brute(prof)
+        r = slab.bound(prof, K=opt - 1, stages=("hinge", "pairs", "triples"), time_limit=2.0, T=16, bands0=4,
+                       lift_share=0.5)
+        assert r["U"] >= opt
+        v = slab.verify(prof, r["certificado"])
+        assert v["valido"] and opt <= v["U"] <= r["U"], v
+        lifted += r["faixas_elevadas"]
+    assert lifted > 0
+
+
+@pytest.mark.parametrize("method", ("M5-BALL3", "SMOOTH-OPF"))
+def test_final_round_primal_methods_reach_the_optimum(method):
+    rng = np.random.default_rng(29)
+    hits = 0
+    for trial in range(8):
+        prof = random_prof(rng, 8, n=30)
+        opt = brute(prof)
+        x0 = np.zeros(8, dtype=int)
+        x0[0] = 1
+        v0 = evaluate(prof, x0).value
+        if v0 >= opt:
+            continue
+        q = {"query_id": f"q{trial}", "K": opt - 1, "L0": v0, "testemunha_W2": {"x": list(x0)}}
+        r = methods.run(method, prof, q, {"q": q}, 3.0, 0, ".", "j")
+        assert r["falha"] is None and r["L"] <= opt
+        if r["veredito"] == "GO":
+            g = r["regra_GO"]
+            assert int(prof.w[(prof.A @ np.array(g["x"])) >= g["t"]].sum()) == g["valor"] == opt
+            hits += 1
+    assert hits >= 3
+
+
+def test_contrast_bound_of_method_4_covers_every_rule_and_rejects_tampering():
+    from opf import pairing
+    rng = np.random.default_rng(31)
+    checked = 0
+    for _ in range(25):
+        prof = random_prof(rng, int(rng.integers(3, 8)), n=18)
+        if prof.N == 0 or not (prof.w > 0).any() or not (prof.w < 0).any():
+            continue
+        opt = brute(prof)
+        hv = slab.head(prof)["valor"]
+        r = pairing.bound(prof, K=-10 ** 9, time_limit=0.5, head_value=hv, max_rounds=5)
+        if r["certificado"] is None:
+            continue
+        c = pairing.contrast_bound(prof, r["certificado"], -10 ** 9, hv)
+        assert c["U_contraste"] >= opt
+        U = min(r["U"], c["U_contraste"])
+        v = pairing.verify_contrast(prof, r["certificado"], -10 ** 9, hv, U)
+        assert v["valido"] and v["U"] >= opt
+        bad = pairing.verify_contrast(prof, r["certificado"], -10 ** 9, hv, opt - 1)
+        assert not bad["valido"]
+        checked += 1
+    assert checked > 0
+
+
+def test_final_round_plan_has_every_method(tmp_path):
+    from opf import campaign
+    from test_campaign import registry
+    q, root = registry(tmp_path)
+    camp = str(tmp_path / "fin")
+    out = subprocess.run([sys.executable, "-m", "opf", "methods-plan", "--queries", q, "--out", camp, "--family",
+                          "final", "--order-seed", "3", "--root", root], capture_output=True, text=True)
+    assert out.returncode == 0, out.stdout + out.stderr
+    got = {j["metodo"] for j in campaign.Campaign(camp).plan}
+    assert set(methods.PRIMAL_FINAL) | set(methods.BOUNDS_FINAL) <= got
+
+
+def test_final_round_campaign_runs(tmp_path):
+    from opf import campaign
+    from test_campaign import registry, worker_cmd
+    q, root = registry(tmp_path)
+    camp = str(tmp_path / "fin2")
+    out = subprocess.run([sys.executable, "-m", "opf", "methods-plan", "--queries", q, "--out", camp, "--family",
+                          "final", "--order-seed", "4", "--root", root, "--primal-budget", "2",
+                          "--bound-budget", "4"], capture_output=True, text=True)
+    assert out.returncode == 0, out.stdout + out.stderr
+    p = subprocess.run(worker_cmd(camp, "t0", "L1"), capture_output=True, text=True, timeout=1500)
+    assert p.returncode == 0, p.stdout + p.stderr
+    c = campaign.Campaign(camp)
+    runs = c.collect()
+    assert len(runs) == len([j for j in c.plan if j["classe"] == "cronometrada"])
+    for r in runs:
+        assert r.get("falha") in (None, "limite_de_busca"), r
+        if r["veredito"] == "NO-GO" and r["metodo"] == "D-sub-SPARSE":
+            assert r.get("status_verificador") == "VALIDO"
+    rep = subprocess.run([sys.executable, "-m", "opf", "methods-report", "--campaign", camp, "--queries", q,
+                          "--pilot-campaign", camp, "--prior", "--out", str(tmp_path / "rf.md")],
+                         capture_output=True, text=True)
+    assert rep.returncode == 0, rep.stdout + rep.stderr
+    assert "Method 5" in (tmp_path / "rf.md").read_text()
