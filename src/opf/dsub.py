@@ -55,6 +55,8 @@ class DsubConfig:
     pair_pruning: bool = True         # False: ablation without regional pair pruning
     candidates: int = 4               # candidate columns of BR1
     engine: str = "dense"             # "dense" (pair matrix) or "sparse" (opf.dsub_sparse)
+    restrict: float = 0.0             # D-sub-R: keep the positives of lowest mean score whose
+                                      # capacity reaches restrict * tau; 0 keeps all of them
 
     def __post_init__(self):
         if self.branching not in ("BR1", "BR0"):
@@ -65,11 +67,27 @@ class DsubConfig:
             raise ValueError("the sparse engine uses BR0 with pair pruning")
         if not self.pair_pruning and self.branching != "BR0":
             raise ValueError("the ablation without regional pair pruning uses BR0")
+        if self.restrict and (self.restrict < 1.0 or self.engine != "dense"):
+            raise ValueError("the restriction of positives needs restrict >= 1 and the dense engine")
 
     @property
     def name(self) -> str:
         return (f"{self.branching}" + ("" if self.pair_pruning else "-sem-poda-par")
-                + ("-sparse" if self.engine == "sparse" else ""))
+                + ("-sparse" if self.engine == "sparse" else "")
+                + (f"-R{self.restrict:g}" if self.restrict else ""))
+
+
+def restricted_positives(prof: Profiles, K: int, factor: float) -> np.ndarray:
+    """Positive profiles of lowest mean score (ties by canonical index) whose
+    capacity sum(w_p) first reaches factor * tau, tau = H - K (specification
+    010, Section 5.7). Every positive when the capacity never reaches it."""
+    pos = prof.positive
+    tau = prof.h_free - K
+    order = pos[np.lexsort((pos, prof.A[pos].sum(axis=1)))]
+    cum = np.cumsum(prof.w[order])
+    need = factor * tau
+    k = int(np.searchsorted(cum, need, side="left")) + 1 if cum.size and cum[-1] >= need else order.size
+    return np.sort(order[:min(k, order.size)])
 
 
 @dataclass
@@ -89,6 +107,7 @@ class DsubResult:
     certificate_bytes: int = 0
     pairs_bytes: int = 0
     incumbent: int = -1
+    positives_kept: int = -1              # positive profiles in the pair matrix (D-sub-R)
 
 
 class _Found(Exception):
@@ -169,7 +188,9 @@ def run(prof: Profiles, K: int, witness: Rule | None, config: DsubConfig = DsubC
     h_free = prof.h_free
     tau = h_free - K
     # ---- preparation ----------------------------------------------------------
-    st = PairState(prof, track_sigma=True)
+    keep = restricted_positives(prof, K, config.restrict) if config.restrict and tau > 0 else None
+    st = PairState(prof, track_sigma=True, positives=keep)
+    res.positives_kept = int(st.pos_index.size)
     P, Q = st.Mmax.shape
     inc_value, inc_x = (-1, None) if witness is None else (witness.value, np.array(witness.x, dtype=np.int64))
     if witness is not None and witness.value >= K + 1:

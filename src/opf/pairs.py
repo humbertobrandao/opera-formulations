@@ -180,8 +180,15 @@ def predicted_bytes(n_pos: int, n_neg: int, itemsize: int = 4, with_min: bool = 
 class PairState:
     """M (and optionally m) for the current subcube, with exact undo."""
 
-    def __init__(self, prof: Profiles, track_min: bool = False, track_sigma: bool = False):
+    def __init__(self, prof: Profiles, track_min: bool = False, track_sigma: bool = False,
+                 positives: np.ndarray | None = None):
+        # positives: canonical indices of the positive profiles kept (D-sub-R,
+        # specification 010, Section 5.7); None keeps every positive profile.
         pos, neg = prof.positive, prof.negative
+        if positives is not None:
+            pos = np.asarray(positives, dtype=np.int64)
+            if pos.size and (prof.w[pos] <= 0).any():
+                raise ValueError("the restriction must list positive profiles only")
         self.pos_index, self.neg_index = pos, neg
         self.Apos = np.ascontiguousarray(prof.A[pos], dtype=np.int64)
         self.Aneg = np.ascontiguousarray(prof.A[neg], dtype=np.int64)

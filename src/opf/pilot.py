@@ -24,6 +24,8 @@ from .evaluate import reference_h0
 DATASETS = ("german", "taiwan")
 REPS = ("B", "P", "R")
 MS = (20, 50, 100)
+FRONTIER_MS = (22, 24, 26, 28, 30, 32)      # specification 010, Section 9.2: the dense grid adds these
+GRID_MS = (20, 22, 24, 26, 28, 30, 32, 50, 100)
 RHOS = (1, 5, 20)
 SEEDS = (0, 1, 2)
 D = 1000
@@ -51,10 +53,23 @@ def cell_instance(pool: dict, rep: str, m: int, rho: int, expensive: str = "FN")
     return build_instance(pool["prob"][:, :m], pool["y"], rep, D, pay, pool["model_ids"][:m]), pay
 
 
-def cells(datasets=DATASETS):
+def w2_budget(m: int, calibrated: dict[int, int]) -> int:
+    """W2 budget of a grid value of m (specification 010, Section 3.4): the
+    calibrated value, or the linear interpolation in m between the two
+    calibrated neighbours, rounded to the nearest integer."""
+    if m in calibrated:
+        return int(calibrated[m])
+    ks = sorted(calibrated)
+    lo = max(k for k in ks if k < m)
+    hi = min(k for k in ks if k > m)
+    num = calibrated[lo] * (hi - m) + calibrated[hi] * (m - lo)
+    return int((2 * num + (hi - lo)) // (2 * (hi - lo)))
+
+
+def cells(datasets=DATASETS, ms=MS):
     for ds in datasets:
         for seed in SEEDS:
-            for m in MS:
+            for m in ms:
                 for rep in REPS:
                     for rho in RHOS:
                         yield {"base": ds, "semente_celula": seed, "m": m, "representacao": rep, "rho": rho}

@@ -918,6 +918,81 @@ def cmd_truth_report(args) -> int:
     return 0
 
 
+def cmd_frontier_screen_plan(args) -> int:
+    from . import campaign, pilot
+    with open(args.calibration, encoding="utf-8") as fh:
+        cal = json.load(fh)
+    calibrated = {int(m): int(v["orcamento_W2"]) for m, v in cal["por_m"].items()}
+    budgets = {m: pilot.w2_budget(m, calibrated) for m in pilot.FRONTIER_MS}
+    jobs = [campaign.job("SCREEN", pilot.label(c), 0, 0.0, extra={"celula": c, "orcamento_W2": budgets[c["m"]]})
+            for c in pilot.cells(ms=pilot.FRONTIER_MS)]
+    campaign.write_plan(args.out, None, ".", jobs, args.order_seed,
+                        meta={"tipo": "triagem_fronteira", "orcamentos_W2": {str(k): v for k, v in budgets.items()},
+                              "orcamentos_calibrados": {str(k): v for k, v in calibrated.items()}})
+    say("frontier-screen-plan", f"{len(jobs)} cell(s) written to {args.out}; W2 budgets {budgets}")
+    return 0
+
+
+def cmd_frontier_plan(args) -> int:
+    from . import campaign, frontier_plan, truth
+    from .registry import read_jsonl
+    tag = "frontier-plan"
+    pilot_q = read_jsonl(args.pilot_queries)
+    front_q = read_jsonl(args.frontier_queries)
+    qs = frontier_plan.combined_registry(pilot_q, front_q)
+    text = "".join(json.dumps(q, sort_keys=True, ensure_ascii=True) + "\n" for q in qs)
+    if os.path.exists(args.registry):
+        if open(args.registry, encoding="utf-8").read() != text:
+            say(tag, f"FAIL {args.registry} exists with other content; it is never overwritten")
+            return 1
+    else:
+        os.makedirs(os.path.dirname(args.registry) or ".", exist_ok=True)
+        with open(args.registry, "w", encoding="utf-8") as fh:
+            fh.write(text)
+    Q = {q["query_id"]: q for q in pilot_q + front_q}
+    pilot_runs = campaign.Campaign(args.pilot_campaign).collect()
+    prior = list(pilot_runs)
+    for c in args.prior:
+        prior += campaign.Campaign(c).collect()
+    known = truth.known_truth(prior, Q)
+    ctrl = frontier_plan.controls(qs, known, pilot_runs)
+    kinds = [known[q["query_id"]] for q in ctrl]
+    if kinds.count("NO-GO") < 2 or kinds.count("GO") < 1:
+        say(tag, f"FAIL controls found: {kinds}; at least two NO-GO and one GO are needed")
+        return 1
+    first, measured, untimed = frontier_plan.jobs(qs, ctrl, known, args.budget)
+    campaign.write_plan(args.out, args.registry, ".", measured + untimed, args.order_seed, load=None,
+                        meta={"tipo": "fronteira", "controles": [q["query_id"] for q in ctrl]}, first=first)
+    opened = sum(q["classe_inicial"] == "aberta" for q in qs)
+    by_m = {}
+    for q in qs:
+        if q["classe_inicial"] == "aberta":
+            by_m[int(q["m"])] = by_m.get(int(q["m"]), 0) + 1
+    say(tag, "controls: " + "; ".join(f"{q['rotulos'][0]} ({known[q['query_id']]})" for q in ctrl))
+    say(tag, f"{opened} open quer(ies) by m {dict(sorted(by_m.items()))}; {len(first)} control job(s), "
+             f"{len(measured)} timed job(s), {len(untimed)} probe job(s) written to {args.out}")
+    return 0
+
+
+def cmd_frontier_report(args) -> int:
+    from . import campaign, frontier_plan, truth
+    from .registry import read_jsonl
+    camp = campaign.Campaign(args.campaign)
+    Q = {q["query_id"]: q for q in read_jsonl(camp.info["consultas"])}
+    prior = []
+    for c in [args.pilot_campaign] + list(args.prior):
+        prior += campaign.Campaign(c).collect()
+    known = truth.known_truth(prior, Q)
+    text = frontier_plan.report(Q, camp.collect(), known)
+    if camp.stopped():
+        text = f"**Campaign stopped by a control:** {camp.stopped()}\n\n" + text
+    os.makedirs(os.path.dirname(args.out) or ".", exist_ok=True)
+    with open(args.out, "w", encoding="utf-8") as fh:
+        fh.write(text)
+    print(text)
+    return 0
+
+
 def cmd_methods_report(args) -> int:
     from . import campaign, methods, study
     from .registry import read_jsonl
@@ -1254,6 +1329,25 @@ def main(argv: list[str] | None = None) -> int:
         else:
             p.add_argument("--campaign", required=True)
             p.add_argument("--out", default="results/verdade/relatorio_verdade.md")
+    p = sub.add_parser("frontier-screen-plan", help="screening of the new values of m (specification 010)")
+    p.add_argument("--calibration", default="results/pilot/w2_calibracao.json")
+    p.add_argument("--out", required=True)
+    p.add_argument("--order-seed", type=int, required=True)
+    for name in ("frontier-plan", "frontier-report"):
+        p = sub.add_parser(name, help=f"{name.split('-')[1]} of the complementary pilot (specification 010, 10.7)")
+        p.add_argument("--pilot-campaign", default="results/campaigns/pilot-confronto")
+        p.add_argument("--prior", nargs="*", default=["results/campaigns/nucleos", "results/campaigns/metodos",
+                                                      "results/campaigns/final", "results/campaigns/verdade"])
+        if name == "frontier-plan":
+            p.add_argument("--pilot-queries", default="results/pilot/queries.jsonl")
+            p.add_argument("--frontier-queries", default="results/fronteira/queries.jsonl")
+            p.add_argument("--registry", default="results/fronteira/queries_medidas.jsonl")
+            p.add_argument("--out", required=True)
+            p.add_argument("--order-seed", type=int, required=True)
+            p.add_argument("--budget", type=float, default=600.0)
+        else:
+            p.add_argument("--campaign", required=True)
+            p.add_argument("--out", default="results/fronteira/relatorio_fronteira.md")
     p = sub.add_parser("pilot-report", help="coverage, reference, conflicts, cost and gates of the pilot")
     p.add_argument("--campaign", required=True)
     p.add_argument("--queries", default="results/pilot/queries.jsonl")
@@ -1275,7 +1369,8 @@ def main(argv: list[str] | None = None) -> int:
             "study-report": cmd_study_report, "cores-plan": cmd_cores_plan,
             "cores-report": cmd_cores_report, "methods-plan": cmd_methods_plan,
             "methods-report": cmd_methods_report, "truth-plan": cmd_truth_plan,
-            "truth-report": cmd_truth_report}[args.command](args)
+            "truth-report": cmd_truth_report, "frontier-screen-plan": cmd_frontier_screen_plan,
+            "frontier-plan": cmd_frontier_plan, "frontier-report": cmd_frontier_report}[args.command](args)
 
 
 if __name__ == "__main__":

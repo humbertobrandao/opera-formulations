@@ -56,8 +56,10 @@ TIMED_METHODS = GUROBI_METHODS | {"D-sub", "D-sub-BR0", "D-sub-sem-poda", "CP-SA
                                    "CORE-CERT", "M1-BLOCK-R", "M1-BLOCK-G", "M1-MARGIN", "M1-CARD",
                                    "M2-RELINK", "M2-JENSEN", "M3-EDITS", "M3-PORTFOLIO",
                                    "M3-PAIRING", "M4-PAIRJ", "M5-LIFT", "M5-BALL3", "D-sub-SPARSE",
-                                   "SMOOTH-OPF", "E0-T"}
-UNTIMED_METHODS = {"E0", "POOL-arvores", "POOL-heterogeneo", "SCREEN", "DIAG-RAIZ", "DIAG-ESTRUTURA"}
+                                   "SMOOTH-OPF", "E0-T", "E0-G", "D-sub-R", "PORT"}
+UNTIMED_METHODS = {"E0", "POOL-arvores", "POOL-heterogeneo", "SCREEN", "DIAG-RAIZ", "DIAG-ESTRUTURA", "SONDA"}
+STOP_FILE = "STOP"
+WAIT = {"_esperar": True}
 
 
 def now() -> str:
@@ -89,20 +91,22 @@ def job(method: str, query_id: str, seed: int, budget: float, papel: str = "medi
 
 
 def write_plan(camp: str, queries_path: str, root: str, measured: list[dict], order_seed: int,
-               load: list[dict] | None = None, meta: dict | None = None) -> dict:
+               load: list[dict] | None = None, meta: dict | None = None, first: list[dict] | None = None) -> dict:
     """Draw the order of the measured jobs (seed recorded), append the load jobs
-    after them, and write campaign.json and plan.jsonl once."""
+    after them, and write campaign.json and plan.jsonl once. The jobs in first
+    (controls, papel 'controle') come before everything, in the given order."""
     os.makedirs(camp, exist_ok=False)
     for sub in ("claims", "runs", "instances"):
         os.makedirs(os.path.join(camp, sub))
     perm = np.random.default_rng(order_seed).permutation(len(measured)) if measured else []
-    jobs = [dict(measured[int(i)]) for i in perm] + [dict(j) for j in (load or [])]
+    jobs = ([dict(j, papel="controle") for j in (first or [])] + [dict(measured[int(i)]) for i in perm]
+            + [dict(j) for j in (load or [])])
     for k, j in enumerate(jobs):
         j["job_id"] = f"j{k:05d}"
         j["ordem"] = k
     info = {"nome": os.path.basename(os.path.normpath(camp)), "criado": now(), "consultas": queries_path,
             "hash_consultas": file_sha256(queries_path) if queries_path else None, "raiz_registros": root, "semente_ordem": int(order_seed),
-            "n_medidas": len(measured), "n_carga": len(load or [])}
+            "n_medidas": len(measured), "n_carga": len(load or []), "n_controles": len(first or [])}
     info.update(meta or {})
     _write_once(os.path.join(camp, "campaign.json"), json.dumps(info, indent=1, sort_keys=True) + "\n")
     _write_once(os.path.join(camp, "plan.jsonl"),
@@ -163,8 +167,33 @@ class Campaign:
             json.dump({"trabalhador": worker, "inicio": now(), "pid": os.getpid()}, fh)
         return True
 
+    def stopped(self) -> str | None:
+        path = os.path.join(self.dir, STOP_FILE)
+        if os.path.exists(path):
+            with open(path, encoding="utf-8") as fh:
+                return fh.read().strip() or "stopped"
+        return None
+
+    def stop(self, reason: str) -> None:
+        with open(os.path.join(self.dir, STOP_FILE), "a", encoding="utf-8") as fh:
+            fh.write(reason + "\n")
+
     def next_job(self, launch: str, worker_class: str, has_gurobi: bool, worker: str) -> dict | None:
+        """The next job of this worker; None when nothing is left (or the
+        campaign was stopped); WAIT while the controls of the campaign are not
+        all finished and this worker cannot take one of them."""
+        if self.stopped():
+            return None
         done, claimed = self.done(), self.claims(launch)
+        controls = [j for j in self.plan if j["papel"] == "controle"]
+        if controls and any(j["job_id"] not in done for j in controls):
+            for j in controls:
+                if (j["classe"] != worker_class or j["job_id"] in done or j["job_id"] in claimed
+                        or (j["gurobi"] and not has_gurobi)):
+                    continue
+                if self.claim(j["job_id"], launch, worker):
+                    return j
+            return WAIT
         measured_open = any(j["papel"] == "medida" and j["job_id"] not in done for j in self.plan)
         for j in self.plan:
             if (j["classe"] != worker_class or (j["gurobi"] and not has_gurobi)
@@ -250,6 +279,19 @@ def _orphan_record(j: dict, worker: str, last_exit: int | None) -> dict:
             "nucleos": os.environ.get("PINNED_CORES") or None}
 
 
+def check_control(j: dict, rec: dict) -> str | None:
+    """A control fails when its verdict contradicts the known truth, or when a
+    method that must decide it (deve_decidir) ends without a verdict."""
+    want, got = j.get("verdade_esperada"), rec.get("veredito")
+    if got in ("GO", "NO-GO") and want and got != want:
+        return f"verdict {got} contradicts the known truth {want}"
+    if j.get("deve_decidir") and got not in ("GO", "NO-GO"):
+        return f"no verdict ({rec.get('falha')}) where the method must decide"
+    if rec.get("falha") and rec.get("falha") not in ("limite_de_busca",) and got not in ("GO", "NO-GO"):
+        return f"failure {rec.get('falha')}"
+    return None
+
+
 def run_worker(camp_dir: str, worker: str, worker_class: str, launch: str, use_gurobi: bool,
                last_exit: int | None = None, wait_license: float = 3600.0) -> int:
     from . import runner
@@ -285,7 +327,10 @@ def run_worker(camp_dir: str, worker: str, worker_class: str, launch: str, use_g
             from . import pairing, slab
             slab.warm_up()
             pairing.warm_up()
-        if any(j["metodo"].startswith("D-sub") for j in mine):
+        if any(j["metodo"] in ("E0-G", "PORT") for j in mine):
+            from . import gray
+            gray.warm_up()
+        if any(j["metodo"].startswith("D-sub") or j["metodo"] == "PORT" for j in mine):
             runner.warm_up()
             verifier = runner.VerifierProcess()
     t_inic = time.perf_counter() - t0
@@ -295,13 +340,19 @@ def run_worker(camp_dir: str, worker: str, worker_class: str, launch: str, use_g
     cache = InstanceCache(camp, queries)
     configs = {"D-sub": DsubConfig("BR1"), "D-sub-BR0": DsubConfig("BR0"),
                "D-sub-SPARSE": DsubConfig("BR0", engine="sparse"),
+               "D-sub-R": DsubConfig("BR0", restrict=1.4),
                "D-sub-sem-poda": DsubConfig("BR0", pair_pruning=False)}
     count = 0
     try:
         while True:
             j = camp.next_job(launch, worker_class, session is not None, worker)
             if j is None:
+                if camp.stopped():
+                    say(tag, f"campaign stopped: {camp.stopped()}")
                 break
+            if j is WAIT:
+                time.sleep(10)
+                continue
             start = now()
             if j["metodo"] == "SCREEN":
                 from .pilot import screen_cell
@@ -350,7 +401,25 @@ def run_worker(camp_dir: str, worker: str, worker_class: str, launch: str, use_g
                 count += 1
                 say(tag, f"{j['job_id']} {j['metodo']} {q['rotulos'][0]}: {json.dumps({k: v for k, v in diag.items() if k != 'LP_trajetoria'})}")
                 continue
-            if j["metodo"] in TRUTH_METHODS:
+            if j["metodo"] == "SONDA":
+                from . import frontier
+                from .dsub import DsubConfig
+                out = {}
+                for name, cfg in (("BR0", DsubConfig("BR0")), ("D-sub-R", frontier.DEFAULT_PORT_CONFIG)):
+                    out[name] = frontier.probe_tree(prof, int(q["K"]), cfg, dives=int(j.get("mergulhos", 40)),
+                                                    seed=int(j["semente"]), time_limit=j["orcamento_s"] / 2)
+                rec = {"metodo": "SONDA", "query_id": j["query_id"], "veredito": None, "sonda": out}
+                rec.update(runner.provenance())
+            elif j["metodo"] == "E0-G":
+                from . import frontier
+                rec = frontier.timed_e0g(prof, q, j["orcamento_s"])
+                rec.update(runner.provenance())
+            elif j["metodo"] == "PORT":
+                from . import frontier
+                rec = frontier.port(prof, q, path, camp.info["consultas"], camp.info["hash_consultas"],
+                                    os.path.join(camp.dir, "certificates"), verifier, j["orcamento_s"],
+                                    j["ordem"], t_inic)
+            elif j["metodo"] in TRUTH_METHODS:
                 from . import truth
                 rec = truth.run(session, j["metodo"], prof, q, queries, j["orcamento_s"], j["semente"])
                 rec["grupo"] = j.get("grupo")
@@ -397,7 +466,15 @@ def run_worker(camp_dir: str, worker: str, worker_class: str, launch: str, use_g
                         "trabalhador": worker, "licenca": lic if j["gurobi"] else None,
                         "inicio": start, "fim": now(), "lancamento": launch,
                         "orcamento_s": j["orcamento_s"]})
+            if j["papel"] == "controle":
+                rec["verdade_esperada"] = j.get("verdade_esperada")
+                bad = check_control(j, rec)
+                if bad:
+                    rec["controle_falhou"] = bad
             _atomic_json(camp.result_path(j["job_id"]), rec)
+            if j["papel"] == "controle" and rec.get("controle_falhou"):
+                camp.stop(f"{j['job_id']} {j['metodo']} {q['rotulos'][0]}: {rec['controle_falhou']}")
+                say(tag, f"CONTROL FAILED, campaign stopped: {rec['controle_falhou']}")
             count += 1
             say(tag, f"{j['job_id']} {j['papel']} {j['metodo']} seed={j['semente']} {q['rotulos'][0]}: "
                      f"{rec.get('veredito')} T-={rec.get('T_neg_s')} failure={rec.get('falha')}")
