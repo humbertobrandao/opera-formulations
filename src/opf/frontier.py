@@ -8,9 +8,9 @@ probe_tree   Knuth's estimator of the size of the D-sub tree: random dives from
 timed_e0g    The E0-G enumeration as a timed method: GO at the first selection
              with F >= K + 1, NO-GO when every selection was visited.
 port         The engine selector PORT: a short probe and a short E0-G sample
-             estimate the cost of each engine; E0-G runs when it fits in the
-             time left and costs no more than the D-sub estimate, otherwise the
-             D-sub with the restriction of positives runs, with the time left.
+             estimate the cost of each engine; the engine of the smaller
+             estimate (E0-G or the D-sub with the restriction of positives)
+             runs with the time left.
 
 Knuth, D. E. (1975). Estimating the efficiency of backtrack programs.
 Mathematics of Computation 29(129).
@@ -137,10 +137,10 @@ def port(prof, q: dict, instance_path: str, queries_path: str, hash_consultas: s
                                                  "V": int(sample.optimum.value)}, "motor": "E0-G"}
     else:
         left = budget - (time.perf_counter() - t0)
-        # The E0-G estimate is precise (rate measured on 4,096 selections); the
-        # D-sub estimate has a heavy tail and is often low. E0-G runs only when
-        # it fits in the time left and is not dearer than the D-sub estimate.
-        use_e0g = est["e0g_s"] is not None and est["e0g_s"] <= left and est["e0g_s"] <= est["dsub_s"]
+        # The engine of the smaller estimate runs with the time left, whether
+        # or not the estimate fits in it (revision of 27/11/2026: an E0-G that
+        # does not fit can still find a GO early; the pilot lost three such GO).
+        use_e0g = est["e0g_s"] is not None and est["e0g_s"] <= est["dsub_s"]
         engine = "E0-G" if use_e0g else "D-sub-R"
         t1 = time.perf_counter()
         if use_e0g:

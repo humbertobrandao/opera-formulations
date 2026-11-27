@@ -161,3 +161,22 @@ def test_28_frontier_campaign_with_controls(tmp_path):
                          capture_output=True, text=True)
     assert rep.returncode == 0, rep.stdout + rep.stderr
     assert "Viability gate" in (tmp_path / "f.md").read_text()
+
+
+def test_final_plan_cells_and_jobs():
+    from opf import final_plan
+    cells = list(final_plan.cells())
+    assert len(cells) == 12 * 243
+    assert {c["erro_caro"] for c in cells if c["base"] in ("spambase", "magic", "nomao")} == {"FP"}
+    assert {c["erro_caro"] for c in cells if c["base"] == "adult"} == {"FN"}
+    assert pilot.label(cells[0]).endswith("FN")
+    qs = [{"query_id": f"q{i}", "classe_inicial": "aberta", "m": m} for i, m in enumerate((20, 32, 50, 100))]
+    qs.append({"query_id": "qx", "classe_inicial": "GO_imediato", "m": 20})
+    ctrl = [{"query_id": "c1"}, {"query_id": "c2"}]
+    first, measured = final_plan.main_jobs(qs, ctrl, {"c1": "NO-GO", "c2": "GO"}, 600.0, seed=1)
+    assert len(first) == 6 and all(j["verdade_esperada"] for j in first)
+    assert not next(j for j in first if j["query_id"] == "c2" and j["metodo"] == "D-sub-R")["deve_decidir"]
+    main = [j for j in measured if j["bloco"] == "principal"]
+    assert len(main) == 2 * 6 + 2 * 5                      # E0-G only with m <= 32
+    assert all(j["semente"] == 0 for j in main)            # one seed per solver (revision of 27/11)
+    assert sum(j["bloco"] == "repeticao" for j in measured) == round(0.05 * len(main))

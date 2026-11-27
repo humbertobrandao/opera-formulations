@@ -993,6 +993,64 @@ def cmd_frontier_report(args) -> int:
     return 0
 
 
+def cmd_final_screen_plan(args) -> int:
+    from . import campaign, final_plan, pilot
+    with open(args.calibration, encoding="utf-8") as fh:
+        cal = json.load(fh)
+    calibrated = {int(m): int(v["orcamento_W2"]) for m, v in cal["por_m"].items()}
+    budgets = {m: pilot.w2_budget(m, calibrated) for m in pilot.GRID_MS}
+    jobs = [campaign.job("SCREEN", pilot.label(c), 0, 0.0, extra={"celula": c, "orcamento_W2": budgets[c["m"]]})
+            for c in final_plan.cells()]
+    campaign.write_plan(args.out, None, ".", jobs, args.order_seed,
+                        meta={"tipo": "triagem_avaliacao", "orcamentos_W2": {str(k): v for k, v in budgets.items()}})
+    say("final-screen-plan", f"{len(jobs)} cell(s) of {len(final_plan.EVALUATION)} evaluation datasets written to "
+                             f"{args.out}; W2 budgets {budgets}")
+    return 0
+
+
+def cmd_final_plan(args) -> int:
+    from . import campaign, final_plan
+    from .registry import read_jsonl
+    tag = "final-plan"
+    evalq = read_jsonl(args.queries)
+    front = campaign.Campaign(args.frontier_campaign)
+    ctrl_ids = front.info.get("controles") or []
+    devq = {q["query_id"]: q for q in read_jsonl(front.info["consultas"])}
+    truth = {}
+    for r in front.collect():
+        if r.get("verdade_esperada"):
+            truth[r["query_id"]] = r["verdade_esperada"]
+    ctrl = [devq[i] for i in ctrl_ids if i in devq and i in truth]
+    if len(ctrl) != len(ctrl_ids) or not ctrl:
+        say(tag, "FAIL the controls of the frontier pilot were not found")
+        return 1
+    qs = {q["query_id"]: q for q in evalq}
+    for q in ctrl:
+        qs.setdefault(q["query_id"], q)
+    text = "".join(json.dumps(qs[k], sort_keys=True, ensure_ascii=True) + "\n" for k in sorted(qs))
+    if os.path.exists(args.registry):
+        if open(args.registry, encoding="utf-8").read() != text:
+            say(tag, f"FAIL {args.registry} exists with other content; it is never overwritten")
+            return 1
+    else:
+        os.makedirs(os.path.dirname(args.registry) or ".", exist_ok=True)
+        with open(args.registry, "w", encoding="utf-8") as fh:
+            fh.write(text)
+    first, measured = final_plan.main_jobs(evalq, ctrl, truth, args.budget, args.order_seed)
+    campaign.write_plan(args.out, args.registry, ".", measured, args.order_seed, first=first,
+                        meta={"tipo": "avaliacao_principal", "controles": ctrl_ids,
+                              "metodos": list(final_plan.MAIN), "semente_repeticao": args.order_seed})
+    by_base = {}
+    for q in evalq:
+        if q["classe_inicial"] == "aberta":
+            by_base[q["base"]] = by_base.get(q["base"], 0) + 1
+    rep = sum(j.get("bloco") == "repeticao" for j in measured)
+    say(tag, f"open queries by dataset {dict(sorted(by_base.items()))}")
+    say(tag, f"{len(first)} control job(s), {len(measured) - rep} main job(s), {rep} repetition job(s) "
+             f"written to {args.out}; ceiling {len(measured) * args.budget / 6 / 3600:.0f} h on 6 slots")
+    return 0
+
+
 def cmd_methods_report(args) -> int:
     from . import campaign, methods, study
     from .registry import read_jsonl
@@ -1348,6 +1406,17 @@ def main(argv: list[str] | None = None) -> int:
         else:
             p.add_argument("--campaign", required=True)
             p.add_argument("--out", default="results/fronteira/relatorio_fronteira.md")
+    p = sub.add_parser("final-screen-plan", help="screening of the twelve evaluation datasets (dense grid)")
+    p.add_argument("--calibration", default="results/pilot/w2_calibracao.json")
+    p.add_argument("--out", required=True)
+    p.add_argument("--order-seed", type=int, required=True)
+    p = sub.add_parser("final-plan", help="main block of the final evaluation")
+    p.add_argument("--queries", default="results/avaliacao/queries.jsonl")
+    p.add_argument("--frontier-campaign", default="results/campaigns/fronteira")
+    p.add_argument("--registry", default="results/avaliacao/queries_principal.jsonl")
+    p.add_argument("--out", required=True)
+    p.add_argument("--order-seed", type=int, required=True)
+    p.add_argument("--budget", type=float, default=600.0)
     p = sub.add_parser("pilot-report", help="coverage, reference, conflicts, cost and gates of the pilot")
     p.add_argument("--campaign", required=True)
     p.add_argument("--queries", default="results/pilot/queries.jsonl")
@@ -1370,7 +1439,8 @@ def main(argv: list[str] | None = None) -> int:
             "cores-report": cmd_cores_report, "methods-plan": cmd_methods_plan,
             "methods-report": cmd_methods_report, "truth-plan": cmd_truth_plan,
             "truth-report": cmd_truth_report, "frontier-screen-plan": cmd_frontier_screen_plan,
-            "frontier-plan": cmd_frontier_plan, "frontier-report": cmd_frontier_report}[args.command](args)
+            "frontier-plan": cmd_frontier_plan, "frontier-report": cmd_frontier_report,
+            "final-screen-plan": cmd_final_screen_plan, "final-plan": cmd_final_plan}[args.command](args)
 
 
 if __name__ == "__main__":

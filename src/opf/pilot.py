@@ -75,8 +75,15 @@ def cells(datasets=DATASETS, ms=MS):
                         yield {"base": ds, "semente_celula": seed, "m": m, "representacao": rep, "rho": rho}
 
 
+def expensive(base: str) -> str:
+    """The expensive error of a dataset (declared before any run, PO-D36)."""
+    from .pools.sources import expensive_side
+    return expensive_side(base)
+
+
 def label(c: dict) -> str:
-    return f"{c['base']} s{c['semente_celula']} m={c['m']} {c['representacao']} D={D} rho={c['rho']} FN"
+    side = c.get("erro_caro", "FN")
+    return f"{c['base']} s{c['semente_celula']} m={c['m']} {c['representacao']} D={D} rho={c['rho']} {side}"
 
 
 def calibrate(pools: str, m: int, dataset: str = "taiwan", seconds: float = CALIBRATION_SECONDS, log=print) -> dict:
@@ -108,12 +115,13 @@ def screen_cell(pools: str, c: dict, w2_budget: int, w2_seed: int = 0,
     from .registry import query_record
     from .screening import screen
     pool = load_pool(pools, c["base"], c["semente_celula"])
-    inst, pay = cell_instance(pool, c["representacao"], c["m"], c["rho"])
+    inst, pay = cell_instance(pool, c["representacao"], c["m"], c["rho"], c.get("erro_caro", "FN"))
     prof = inst.profiles
     K = target_from_margin(reference_h0(inst.P_profiles), prof.n_cases, pay, MARGIN)
     s = screen(prof, K, w2_budget, w2_seed, memory_limit_bytes=memory_limit_bytes)
     meta = {"registro": f"pool:arvores/{c['base']}/seed{c['semente_celula']}", "registro_sha256": pool["sha256"],
-            "tipo_pool": "arvores", "base": c["base"], "papel_base": "desenvolvimento",
+            "tipo_pool": "arvores", "base": c["base"], "papel_base": c.get("papel_base", "desenvolvimento"),
+            "erro_caro": c.get("erro_caro", "FN"),
             "semente_celula": c["semente_celula"], "representacao": c["representacao"], "D": D, "m": c["m"],
             "a": pay.a, "b": pay.b, "rho": c["rho"], "referencia": "h0", "margem": str(MARGIN)}
     rec = query_record(meta, s.as_dict(), canonical.instance_hash(prof), label(c))

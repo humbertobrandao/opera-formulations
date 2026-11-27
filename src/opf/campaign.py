@@ -248,7 +248,8 @@ class InstanceCache:
             pool = self.registers[key]
             if pool["sha256"] != q["registro_sha256"]:
                 raise RuntimeError(f"the pool of {qid} differs from the one screened")
-            prof = pilot.cell_instance(pool, q["representacao"], int(q["m"]), int(q["rho"]))[0].profiles
+            prof = pilot.cell_instance(pool, q["representacao"], int(q["m"]), int(q["rho"]),
+                                       q.get("erro_caro", "FN"))[0].profiles
             return self._store(qid, q, prof)
         if q["registro"] not in self.registers:
             self.registers[q["registro"]] = load_register(os.path.join(self.camp.info["raiz_registros"],
