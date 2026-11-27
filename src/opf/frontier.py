@@ -105,11 +105,11 @@ def estimates(prof, K: int, budget: float, config: DsubConfig = DEFAULT_PORT_CON
     """Cost estimates of the two engines, within at most about 10% of the budget."""
     t0 = time.perf_counter()
     est = {"e0g_s": None, "dsub_s": None}
-    if prof.m <= gray.MAX_M:
-        sample = gray.enumerate_gray(prof, K=K, max_selections=4096)
-        if sample.go:
-            est["go_na_amostra"] = sample
-        est["e0g_s"] = (2.0 ** prof.m) * sample.per_selection_us * 1e-6
+    sample = gray.enumerate_gray(prof, K=K, max_selections=4096)
+    if sample.go:                     # early return: the sample already found a GO
+        est.update(go_na_amostra=sample, t_estimativa_s=time.perf_counter() - t0)
+        return est
+    est["e0g_s"] = (2.0 ** prof.m) * sample.per_selection_us * 1e-6      # float: no integer overflow for any m
     pr = probe_tree(prof, K, config, dives=32, seed=seed, time_limit=max(1.0, 0.1 * budget - (time.perf_counter() - t0)))
     cost = pr["custo_no_s"] or 0.0
     est["dsub_s"] = 2.0 * pr["folhas_estimadas"] * cost
@@ -119,7 +119,8 @@ def estimates(prof, K: int, budget: float, config: DsubConfig = DEFAULT_PORT_CON
 
 
 def port(prof, q: dict, instance_path: str, queries_path: str, hash_consultas: str, cert_dir: str, verifier,
-         budget: float, order: int = 0, t_inic: float = 0.0, config: DsubConfig = DEFAULT_PORT_CONFIG) -> dict:
+         budget: float, order: int = 0, t_inic: float = 0.0, config: DsubConfig = DEFAULT_PORT_CONFIG,
+         injected: dict | None = None) -> dict:
     """The engine selector PORT (specification 010, Section 5.9). Every second
     spent on the estimates counts in the budget and in the times recorded."""
     import os
@@ -129,18 +130,21 @@ def port(prof, q: dict, instance_path: str, queries_path: str, hash_consultas: s
     t0 = time.perf_counter()
     K = int(q["K"])
     est = estimates(prof, K, budget, config)
+    if injected:                       # tests only (test 28): controlled estimates, probes still charged
+        est.update({k: v for k, v in injected.items() if k in ("e0g_s", "dsub_s")})
     if "go_na_amostra" in est:
         sample = est.pop("go_na_amostra")
         sec = time.perf_counter() - t0
         rec = {"metodo": "PORT", "query_id": q["query_id"], "veredito": "GO", "falha": None, "T_neg_s": None,
                "T_qualquer_s": sec, "regra_GO": {"x": list(map(int, sample.optimum.x)), "t": int(sample.optimum.t),
-                                                 "V": int(sample.optimum.value)}, "motor": "E0-G"}
+                                                 "V": int(sample.optimum.value)}, "motor": "amostra E0-G",
+               "motores": [], "garantia": None}
     else:
         left = budget - (time.perf_counter() - t0)
         # The engine of the smaller estimate runs with the time left, whether
         # or not the estimate fits in it (revision of 27/11/2026: an E0-G that
         # does not fit can still find a GO early; the pilot lost three such GO).
-        use_e0g = est["e0g_s"] is not None and est["e0g_s"] <= est["dsub_s"]
+        use_e0g = est["e0g_s"] is not None and est["e0g_s"] <= est["dsub_s"]      # tie: E0-G
         engine = "E0-G" if use_e0g else "D-sub-R"
         t1 = time.perf_counter()
         if use_e0g:

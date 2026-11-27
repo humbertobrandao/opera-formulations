@@ -1,11 +1,13 @@
-"""Final evaluation (specification 010, Section 11, with the revision of 27/11/2026).
+"""Final evaluation (specification 011, Sections 11.1 and 12).
 
 Screening of the twelve evaluation datasets on the dense grid, and the plan of
-the main block: on every open query, the D-sub in its working configuration
-(D-sub-R), the reference P3, P3+ and M-max (one seed each), E0-G (m <= 32) and
-the selector PORT; the three development controls of the frontier pilot run
-first; a 5% repetition sample, drawn with a recorded seed, runs again in a
-random position of the order.
+the main block in two phases: phase A, the confirmatory core (D-sub-R and the
+reference P3 on every open query, every m), then phase B, the descriptive
+methods (E0-G with m <= 32, PORT, P3+, M-max). The three development controls
+run before everything. In each phase 5% of the runs, drawn with the plan seed,
+run again in a random position of the same phase; the repetitions of the
+solvers use seed 1. The contingency projection is computed from the planned
+runs only.
 """
 
 from __future__ import annotations
@@ -16,7 +18,13 @@ from . import pilot
 
 EVALUATION = ("australian", "polish", "bank", "adult", "spambase", "magic",
               "aps", "shoppers", "phishing", "churn", "htru2", "nomao")
-MAIN = ("D-sub-R", "P3", "P3+", "M-max", "E0-G", "PORT")
+PHASE_A = ("D-sub-R", "P3")
+PHASE_B = ("E0-G", "PORT", "P3+", "M-max")
+MAIN = PHASE_A + PHASE_B
+SOLVERS = ("P3", "P3+", "M-max")
+GUROBI_BLOCKS_H = {"desenvolvimento": 186, "mecanismo": 132, "escala": 48, "pool_heterogeneo": 36,
+                   "sensibilidade": 180, "suplemento": 108}     # ceilings of Section 12 (hours of slot)
+CUT_ORDER = ("suplemento", "sensibilidade", "escala", "pool_heterogeneo", "desenvolvimento", "M-max")
 E0G_MAX_M = 32
 REPETITION_SHARE = 0.05
 
@@ -29,20 +37,98 @@ def cells(datasets=EVALUATION):
 
 
 def main_jobs(queries: list[dict], controls: list[dict], truth: dict, budget: float, seed: int):
+    """(controls, jobs): the jobs carry "fase" (1 = core, 2 = descriptive) and
+    "bloco" (principal or repeticao); the order inside each phase is drawn by
+    campaign.write_plan with the same seed, after the phases are laid out."""
     from . import campaign
     first = [campaign.job(mth, q["query_id"], 0, budget,
-                          extra={"verdade_esperada": truth[q["query_id"]],
+                          extra={"verdade_esperada": truth[q["query_id"]], "fase": 0,
                                  "deve_decidir": mth != "D-sub-R" or truth[q["query_id"]] == "NO-GO"})
              for q in controls for mth in ("E0-G", "D-sub-R", "PORT")]
-    measured = []
-    for q in queries:
-        if q["classe_inicial"] != "aberta":
-            continue
-        for mth in MAIN:
-            if mth == "E0-G" and int(q["m"]) > E0G_MAX_M:
-                continue
-            measured.append(campaign.job(mth, q["query_id"], 0, budget, extra={"bloco": "principal"}))
     rng = np.random.default_rng(seed)
-    k = int(round(REPETITION_SHARE * len(measured)))
-    rep = [dict(measured[int(i)], bloco="repeticao") for i in sorted(rng.choice(len(measured), size=k, replace=False))]
-    return first, measured + rep
+    out = []
+    for phase, methods in ((1, PHASE_A), (2, PHASE_B)):
+        jobs = []
+        for q in queries:
+            if q["classe_inicial"] != "aberta":
+                continue
+            for mth in methods:
+                if mth == "E0-G" and int(q["m"]) > E0G_MAX_M:
+                    continue
+                jobs.append(campaign.job(mth, q["query_id"], 0, budget, extra={"bloco": "principal", "fase": phase}))
+        k = int(round(REPETITION_SHARE * len(jobs)))
+        picks = sorted(rng.choice(len(jobs), size=k, replace=False)) if k else []
+        rep = []
+        for i in picks:
+            j = dict(jobs[int(i)], bloco="repeticao")
+            if j["metodo"] in SOLVERS:
+                j["semente"] = 1
+            rep.append(j)
+        out += jobs + rep
+    return first, out
+
+
+def projection(n_runs: int, n_mmax: int, start: str, budget: float = 600.0, slots: int = 6, reserve_days: float = 3.0,
+               deadline: str = "2027-02-10") -> dict:
+    """Contingency trigger (Section 12, item 2): planned Gurobi-dependent runs of
+    the main block times the budget, plus the other Gurobi blocks at their
+    ceilings, over the slots, plus the reserve; cut whole blocks in CUT_ORDER
+    until it ends by the deadline. Uses planned runs only, never results."""
+    import datetime as dt
+    d0 = dt.date.fromisoformat(start)
+    end_limit = dt.date.fromisoformat(deadline)
+    hours = {"principal": n_runs * budget / 3600.0}           # every planned run of the main block
+    mmax_h = n_mmax * budget / 3600.0
+    hours.update(GUROBI_BLOCKS_H)
+    cut = []
+
+    def finish():
+        days = sum(hours.values()) / slots / 24.0 + reserve_days
+        return d0 + dt.timedelta(days=days), days
+
+    end, days = finish()
+    for block in CUT_ORDER:
+        if end <= end_limit:
+            break
+        if block == "M-max":
+            hours["principal"] -= mmax_h
+        else:
+            hours.pop(block, None)
+        cut.append(block)
+        end, days = finish()
+    return {"inicio": start, "fim_projetado": end.isoformat(), "dias": round(days, 1), "limite": deadline,
+            "cabe": end <= end_limit, "cortes": cut, "horas": {k: round(v) for k, v in hours.items()}}
+
+
+REFERENCE_DIAG = {"bases": ("german", "taiwan"), "semente_celula": 0, "representacoes": ("P", "R"), "rho": 20,
+                  "ms": (20, 26, 32), "metodos": SOLVERS}
+
+
+def reference_queries(queries: list[dict]) -> list[dict]:
+    """The development queries of the reference diagnostic (Section 10.9)."""
+    d = REFERENCE_DIAG
+    return sorted((q for q in queries if q["base"] in d["bases"] and int(q["semente_celula"]) == d["semente_celula"]
+                   and q["representacao"] in d["representacoes"] and int(q["rho"]) == d["rho"]
+                   and int(q["m"]) in d["ms"] and q["classe_inicial"] == "aberta"),
+                  key=lambda q: (q["base"], q["representacao"], int(q["m"])))
+
+
+def reference_report(queries: dict, runs: list[dict]) -> str:
+    """Time split and stop reason of each run of the reference diagnostic."""
+    out = ["# Diagnostic of the reference (specification 011, Section 10.9)", "",
+           "| Query | K | Method | Verdict | T (s) | Prep. (s) | Presolve (s) | Root (s) | Root value | Nodes | "
+           "Rows -> presolved | Cuts | Stop | Failure |", "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|"]
+    key = lambda r: (queries[r["query_id"]]["rotulos"][0], SOLVERS.index(r["metodo"]))
+    for r in sorted((r for r in runs if r.get("metodo") in SOLVERS), key=key):
+        q, d = queries[r["query_id"]], r.get("diagnostico") or {}
+        T = r.get("T_qualquer_s") or ((r.get("t_preparo_s") or 0) + (r.get("t_busca_s") or 0))
+        cuts = sum((d.get("cortes") or {}).values())
+        f = lambda x, n=1: "-" if not isinstance(x, (int, float)) else f"{x:.{n}f}"
+        out.append(f"| {q['rotulos'][0]} | {q['K']} | {r['metodo']} | {r['veredito']} | {f(T)} | {f(r.get('t_preparo_s'), 2)} | "
+                   f"{f(d.get('t_presolve_s'), 2)} | {f(d.get('t_raiz_s'), 2)} | {d.get('raiz_valor', '-')} | "
+                   f"{f(d.get('nos'), 0)} | {d.get('linhas', '-')} -> {d.get('linhas_presolve', '-')} | {cuts} | "
+                   f"{d.get('motivo_parada', '-')} | {r.get('falha') or ''} |")
+    out += ["", "Reading (Section 10.9): this diagnostic does not change the reference. A defect of implementation "
+                "(a parameter, a model or a stop that differs from Section 8.4) goes back to Humberto before the "
+                "screening."]
+    return "\n".join(out) + "\n"

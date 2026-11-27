@@ -60,6 +60,8 @@ def w2_budget(m: int, calibrated: dict[int, int]) -> int:
     if m in calibrated:
         return int(calibrated[m])
     ks = sorted(calibrated)
+    if m > ks[-1]:                      # specification 011, Section 3.4: no extrapolation
+        return int(calibrated[ks[-1]])
     lo = max(k for k in ks if k < m)
     hi = min(k for k in ks if k > m)
     num = calibrated[lo] * (hi - m) + calibrated[hi] * (m - lo)

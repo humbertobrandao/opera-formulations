@@ -173,7 +173,8 @@ def timed_solver(method: str, prof, query: dict, hash_consultas: str, seed: int,
            "start_passado": r.start_passed, "start_aceito": r.start_accepted,
            "regra_GO": None if r.rule is None else {"x": list(r.rule.x), "t": r.rule.t, "V": r.rule.value},
            "t_separacao_s": r.extra.get("t_separacao_s"), "chamadas_separacao": r.extra.get("chamadas_separacao"),
-           "extra": r.extra, "versao_solver": version, "data_hora": stamp,
+           "extra": {k: v for k, v in r.extra.items() if k != "diagnostico"}, "diagnostico": r.extra.get("diagnostico"),
+           "versao_solver": version, "data_hora": stamp,
            "memoria_pico_mb": resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024.0}
     rec.update(provenance())
     return rec

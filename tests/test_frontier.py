@@ -179,4 +179,41 @@ def test_final_plan_cells_and_jobs():
     main = [j for j in measured if j["bloco"] == "principal"]
     assert len(main) == 2 * 6 + 2 * 5                      # E0-G only with m <= 32
     assert all(j["semente"] == 0 for j in main)            # one seed per solver (revision of 27/11)
-    assert sum(j["bloco"] == "repeticao" for j in measured) == round(0.05 * len(main))
+    # PO-D44: two phases, repetitions drawn inside each phase, solvers repeated with seed 1
+    fa = [j for j in measured if j["fase"] == 1]
+    fb = [j for j in measured if j["fase"] == 2]
+    assert {j["metodo"] for j in fa} == set(final_plan.PHASE_A) and {j["metodo"] for j in fb} == set(final_plan.PHASE_B)
+    for ph in (fa, fb):
+        main_ph = [j for j in ph if j["bloco"] == "principal"]
+        rep_ph = [j for j in ph if j["bloco"] == "repeticao"]
+        assert len(rep_ph) == round(0.05 * len(main_ph))
+    for j in measured:
+        if j["bloco"] == "repeticao":
+            assert j["semente"] == (1 if j["metodo"] in final_plan.SOLVERS else 0)
+    assert all(j["fase"] == 0 for j in first)
+
+
+def test_final_plan_contingency_projection():
+    from opf import final_plan
+    ok = final_plan.projection(100, 20, "2026-12-10")
+    assert ok["cabe"] and ok["cortes"] == []
+    late = final_plan.projection(16848, 3240, "2027-01-20")
+    assert late["cortes"][:1] == ["suplemento"]
+    assert all(c in final_plan.CUT_ORDER for c in late["cortes"])
+    # cuts follow the order and never touch the core
+    assert late["cortes"] == list(final_plan.CUT_ORDER[:len(late["cortes"])])
+    assert late["horas"]["principal"] > 0
+
+
+def test_reference_diagnostic_queries():
+    from opf import final_plan
+    qs = []
+    for base in ("german", "taiwan", "adult"):
+        for rep in ("B", "P", "R"):
+            for m in (20, 22, 26, 32):
+                for s in (0, 1):
+                    qs.append({"query_id": f"{base}{rep}{m}{s}", "base": base, "representacao": rep, "m": m,
+                               "rho": 20, "semente_celula": s, "classe_inicial": "aberta"})
+    sel = final_plan.reference_queries(qs)
+    assert len(sel) == 12 and {q["m"] for q in sel} == {20, 26, 32}
+    assert {q["base"] for q in sel} == {"german", "taiwan"} and {q["representacao"] for q in sel} == {"P", "R"}
