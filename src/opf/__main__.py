@@ -1117,7 +1117,7 @@ def cmd_restriction_check(args) -> int:
             continue
         if r.get("positivos_mantidos") in (None, -1):
             continue
-        prof = cache.get(r["query_id"])
+        prof = cache.get(r["query_id"])[0]           # (profiles, instance path)
         K = int(Q[r["query_id"]]["K"])
         kept = len(dsub.restricted_positives(prof, K, 1.4)) if prof.h_free - K > 0 else prof.positive.size
         seen += 1
