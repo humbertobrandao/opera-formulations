@@ -49,9 +49,17 @@ import numpy as np
 from .log import say
 from .registry import file_sha256, read_jsonl
 
-GUROBI_METHODS = {"S0", "S1", "S1-agressivo", "M-max", "P3", "P3+"}
-TIMED_METHODS = GUROBI_METHODS | {"D-sub", "D-sub-BR0", "D-sub-sem-poda", "CP-SAT"}
-UNTIMED_METHODS = {"E0", "POOL-arvores", "POOL-heterogeneo"}
+TRUTH_METHODS = {"T-DANO-C0", "T-DANO-C4", "T-DANO-C16", "T-DANO-C64", "T-DANO-C128", "T-DANO-W16",
+                 "T-DANO-W64", "T-DANO-W256", "T-DANO-LIVRE", "T-FNI", "T-MMAX"}
+GUROBI_METHODS = {"S0", "S1", "S1-agressivo", "M-max", "P3", "P3+", "P3A", "MX", "PRIMAL-H6"} | TRUTH_METHODS
+TIMED_METHODS = GUROBI_METHODS | {"D-sub", "D-sub-BR0", "D-sub-sem-poda", "CP-SAT", "SMOOTH", "CORE-DIRECT",
+                                   "CORE-CERT", "M1-BLOCK-R", "M1-BLOCK-G", "M1-MARGIN", "M1-CARD",
+                                   "M2-RELINK", "M2-JENSEN", "M3-EDITS", "M3-PORTFOLIO",
+                                   "M3-PAIRING", "M4-PAIRJ", "M5-LIFT", "M5-BALL3", "D-sub-SPARSE",
+                                   "SMOOTH-OPF", "E0-T", "E0-G", "D-sub-R", "PORT"}
+UNTIMED_METHODS = {"E0", "POOL-arvores", "POOL-heterogeneo", "SCREEN", "DIAG-RAIZ", "DIAG-ESTRUTURA", "SONDA"}
+STOP_FILE = "STOP"
+WAIT = {"_esperar": True}
 
 
 def now() -> str:
@@ -72,29 +80,33 @@ def _atomic_json(path: str, rec: dict) -> None:
     os.replace(tmp, path)
 
 
-def job(method: str, query_id: str, seed: int, budget: float, papel: str = "medida") -> dict:
+def job(method: str, query_id: str, seed: int, budget: float, papel: str = "medida", extra: dict | None = None) -> dict:
     if method not in TIMED_METHODS | UNTIMED_METHODS:
         raise ValueError(f"unknown method {method}")
-    return {"metodo": method, "query_id": query_id, "semente": int(seed), "orcamento_s": float(budget),
-            "classe": "nao_cronometrada" if method in UNTIMED_METHODS else "cronometrada",
-            "gurobi": method in GUROBI_METHODS, "papel": papel}
+    out = {"metodo": method, "query_id": query_id, "semente": int(seed), "orcamento_s": float(budget),
+           "classe": "nao_cronometrada" if method in UNTIMED_METHODS else "cronometrada",
+           "gurobi": method in GUROBI_METHODS, "papel": papel}
+    out.update(extra or {})
+    return out
 
 
 def write_plan(camp: str, queries_path: str, root: str, measured: list[dict], order_seed: int,
-               load: list[dict] | None = None, meta: dict | None = None) -> dict:
+               load: list[dict] | None = None, meta: dict | None = None, first: list[dict] | None = None) -> dict:
     """Draw the order of the measured jobs (seed recorded), append the load jobs
-    after them, and write campaign.json and plan.jsonl once."""
+    after them, and write campaign.json and plan.jsonl once. The jobs in first
+    (controls, papel 'controle') come before everything, in the given order."""
     os.makedirs(camp, exist_ok=False)
     for sub in ("claims", "runs", "instances"):
         os.makedirs(os.path.join(camp, sub))
     perm = np.random.default_rng(order_seed).permutation(len(measured)) if measured else []
-    jobs = [dict(measured[int(i)]) for i in perm] + [dict(j) for j in (load or [])]
+    jobs = ([dict(j, papel="controle") for j in (first or [])] + [dict(measured[int(i)]) for i in perm]
+            + [dict(j) for j in (load or [])])
     for k, j in enumerate(jobs):
         j["job_id"] = f"j{k:05d}"
         j["ordem"] = k
     info = {"nome": os.path.basename(os.path.normpath(camp)), "criado": now(), "consultas": queries_path,
             "hash_consultas": file_sha256(queries_path) if queries_path else None, "raiz_registros": root, "semente_ordem": int(order_seed),
-            "n_medidas": len(measured), "n_carga": len(load or [])}
+            "n_medidas": len(measured), "n_carga": len(load or []), "n_controles": len(first or [])}
     info.update(meta or {})
     _write_once(os.path.join(camp, "campaign.json"), json.dumps(info, indent=1, sort_keys=True) + "\n")
     _write_once(os.path.join(camp, "plan.jsonl"),
@@ -155,10 +167,51 @@ class Campaign:
             json.dump({"trabalhador": worker, "inicio": now(), "pid": os.getpid()}, fh)
         return True
 
+    def stopped(self) -> str | None:
+        path = os.path.join(self.dir, STOP_FILE)
+        if os.path.exists(path):
+            with open(path, encoding="utf-8") as fh:
+                return fh.read().strip() or "stopped"
+        return None
+
+    def stop(self, reason: str) -> None:
+        with open(os.path.join(self.dir, STOP_FILE), "a", encoding="utf-8") as fh:
+            fh.write(reason + "\n")
+
     def next_job(self, launch: str, worker_class: str, has_gurobi: bool, worker: str) -> dict | None:
+        """The next job of this worker; None when nothing is left (or the
+        campaign was stopped); WAIT while the controls of the campaign are not
+        all finished and this worker cannot take one of them."""
+        if self.stopped():
+            return None
         done, claimed = self.done(), self.claims(launch)
+        controls = [j for j in self.plan if j["papel"] == "controle"]
+        if controls and any(j["job_id"] not in done for j in controls):
+            for j in controls:
+                if (j["classe"] != worker_class or j["job_id"] in done or j["job_id"] in claimed
+                        or (j["gurobi"] and not has_gurobi)):
+                    continue
+                if self.claim(j["job_id"], launch, worker):
+                    return j
+            return WAIT
+        # Phases (specification 011, Section 11.1): a job with a phase starts
+        # only when every job of the earlier phases has a record.
+        phased = [j for j in self.plan if j.get("fase") is not None]
+        gate = min((j["fase"] for j in phased if j["job_id"] not in done), default=None)
+        if gate is not None and worker_class == "cronometrada":
+            for j in phased:
+                if (j["fase"] != gate or j["classe"] != worker_class or j["job_id"] in done or j["job_id"] in claimed
+                        or (j["gurobi"] and not has_gurobi)):
+                    continue
+                if self.claim(j["job_id"], launch, worker):
+                    return j
+            if any(j["fase"] == gate and j["classe"] == worker_class and j["job_id"] not in done
+                   and j["job_id"] in claimed for j in phased):
+                return WAIT
         measured_open = any(j["papel"] == "medida" and j["job_id"] not in done for j in self.plan)
         for j in self.plan:
+            if j.get("fase") is not None:
+                continue
             if (j["classe"] != worker_class or (j["gurobi"] and not has_gurobi)
                     or j["job_id"] in done or j["job_id"] in claimed):
                 continue
@@ -203,11 +256,26 @@ class InstanceCache:
         if qid in self.profiles:
             return self.profiles[qid]
         q = self.queries[qid]
+        if q.get("tipo_pool"):
+            from . import pilot
+            key = (q["base"], int(q["semente_celula"]))
+            if key not in self.registers:
+                self.registers[key] = pilot.load_pool("data/pools", *key, kind=q["tipo_pool"])
+            pool = self.registers[key]
+            if pool["sha256"] != q["registro_sha256"]:
+                raise RuntimeError(f"the pool of {qid} differs from the one screened")
+            prof = pilot.cell_instance(pool, q["representacao"], int(q["m"]), int(q["rho"]),
+                                       q.get("erro_caro", "FN"))[0].profiles
+            return self._store(qid, q, prof)
         if q["registro"] not in self.registers:
             self.registers[q["registro"]] = load_register(os.path.join(self.camp.info["raiz_registros"],
                                                                        q["registro"]))
         r = self.registers[q["registro"]]
         prof = build_instance(r.prob, r.y, q["representacao"], int(q["D"]), Payoffs(int(q["a"]), int(q["b"]))).profiles
+        return self._store(qid, q, prof)
+
+    def _store(self, qid: str, q: dict, prof):
+        from . import canonical
         path = os.path.join(self.camp.dir, "instances", q["hash_instancia"] + ".bin")
         tmp = path + f".tmp{os.getpid()}"
         if canonical.write(prof, tmp) != q["hash_instancia"]:
@@ -226,6 +294,19 @@ def _orphan_record(j: dict, worker: str, last_exit: int | None) -> dict:
             "falha": "estouro_memoria" if last_exit == 137 else "processo_encerrado",
             "codigo_saida_processo": last_exit, "trabalhador": worker, "fim": now(),
             "nucleos": os.environ.get("PINNED_CORES") or None}
+
+
+def check_control(j: dict, rec: dict) -> str | None:
+    """A control fails when its verdict contradicts the known truth, or when a
+    method that must decide it (deve_decidir) ends without a verdict."""
+    want, got = j.get("verdade_esperada"), rec.get("veredito")
+    if got in ("GO", "NO-GO") and want and got != want:
+        return f"verdict {got} contradicts the known truth {want}"
+    if j.get("deve_decidir") and got not in ("GO", "NO-GO"):
+        return f"no verdict ({rec.get('falha')}) where the method must decide"
+    if rec.get("falha") and rec.get("falha") not in ("limite_de_busca",) and got not in ("GO", "NO-GO"):
+        return f"failure {rec.get('falha')}"
+    return None
 
 
 def run_worker(camp_dir: str, worker: str, worker_class: str, launch: str, use_gurobi: bool,
@@ -259,23 +340,52 @@ def run_worker(camp_dir: str, worker: str, worker_class: str, launch: str, use_g
         if any(j["metodo"] in ("P3", "P3+") for j in mine):
             from . import p3
             p3.warm_up()
-        if any(j["metodo"].startswith("D-sub") for j in mine):
+        if any(j["metodo"] in ("M1-CARD", "M2-JENSEN", "M3-PAIRING", "M4-PAIRJ", "M5-LIFT") for j in mine):
+            from . import pairing, slab
+            slab.warm_up()
+            pairing.warm_up()
+        if any(j["metodo"] in ("E0-G", "PORT") for j in mine):
+            from . import gray
+            gray.warm_up()
+        if any(j["metodo"].startswith("D-sub") or j["metodo"] == "PORT" for j in mine):
             runner.warm_up()
             verifier = runner.VerifierProcess()
+    if session is not None:
+        from . import baselines
+        baselines.DIAG_DIR = os.path.join(camp.dir, "solver_logs")
     t_inic = time.perf_counter() - t0
     lic = os.environ.get("GUROBI_LICENSE_NAME") if session else None
     say(tag, f"start-up {t_inic:.1f} s; class {worker_class}; cores {os.environ.get('PINNED_CORES')}; "
              f"Gurobi {'session open (' + str(lic) + ')' if session else 'no'}; launch {launch}")
     cache = InstanceCache(camp, queries)
     configs = {"D-sub": DsubConfig("BR1"), "D-sub-BR0": DsubConfig("BR0"),
+               "D-sub-SPARSE": DsubConfig("BR0", engine="sparse"),
+               "D-sub-R": DsubConfig("BR0", restrict=1.4),
                "D-sub-sem-poda": DsubConfig("BR0", pair_pruning=False)}
     count = 0
     try:
         while True:
             j = camp.next_job(launch, worker_class, session is not None, worker)
             if j is None:
+                if camp.stopped():
+                    say(tag, f"campaign stopped: {camp.stopped()}")
                 break
+            if j is WAIT:
+                time.sleep(10)
+                continue
             start = now()
+            if j["metodo"] == "SCREEN":
+                from .pilot import screen_cell
+                q = screen_cell("data/pools", j["celula"], int(j["orcamento_W2"]))
+                rec = {"metodo": "SCREEN", "query_id": q["query_id"], "veredito": None, "consulta": q}
+                rec.update(runner.provenance())
+                rec.update({"job_id": j["job_id"], "ordem_plano": j["ordem"], "papel": j["papel"],
+                            "trabalhador": worker, "inicio": start, "fim": now(), "lancamento": launch})
+                _atomic_json(camp.result_path(j["job_id"]), rec)
+                count += 1
+                say(tag, f"{j['job_id']} SCREEN {q['rotulos'][0]}: K={q['K']} L0={q['L0']} -> {q['classe_inicial']} "
+                         f"(W2 {q['avaliacoes_W2']} evaluations {q['t_W2_s']:.1f} s)")
+                continue
             if j["metodo"].startswith("POOL-"):
                 from .pools import cells
                 info = cells.run_cell(".", j["query_id"], j["semente"], j["metodo"][5:], "data/pools")
@@ -294,20 +404,80 @@ def run_worker(camp_dir: str, worker: str, worker_class: str, launch: str, use_g
                 continue
             q = queries[j["query_id"]]
             prof, path = cache.get(j["query_id"])
-            if j["metodo"] in configs:
+            if j["metodo"].startswith("DIAG-"):
+                from . import study
+                t_d = time.perf_counter()
+                if j["metodo"] == "DIAG-RAIZ":
+                    diag = study.diag_root(prof, int(q["K"]), q.get("limite_global"), time_limit=j["orcamento_s"],
+                                           witness_x=q["testemunha_W2"]["x"])
+                else:
+                    diag = study.diag_structure(prof)
+                rec = {"metodo": j["metodo"], "query_id": j["query_id"], "veredito": None, "diagnostico": diag,
+                       "t_total_s": time.perf_counter() - t_d}
+                rec.update(runner.provenance())
+                rec.update({"job_id": j["job_id"], "ordem_plano": j["ordem"], "papel": j["papel"],
+                            "trabalhador": worker, "inicio": start, "fim": now(), "lancamento": launch})
+                _atomic_json(camp.result_path(j["job_id"]), rec)
+                count += 1
+                say(tag, f"{j['job_id']} {j['metodo']} {q['rotulos'][0]}: {json.dumps({k: v for k, v in diag.items() if k != 'LP_trajetoria'})}")
+                continue
+            if j["metodo"] == "SONDA":
+                from . import frontier
+                from .dsub import DsubConfig
+                out = {}
+                for name, cfg in (("BR0", DsubConfig("BR0")), ("D-sub-R", frontier.DEFAULT_PORT_CONFIG)):
+                    out[name] = frontier.probe_tree(prof, int(q["K"]), cfg, dives=int(j.get("mergulhos", 40)),
+                                                    seed=int(j["semente"]), time_limit=j["orcamento_s"] / 2)
+                rec = {"metodo": "SONDA", "query_id": j["query_id"], "veredito": None, "sonda": out}
+                rec.update(runner.provenance())
+            elif j["metodo"] == "E0-G":
+                from . import frontier
+                rec = frontier.timed_e0g(prof, q, j["orcamento_s"])
+                rec.update(runner.provenance())
+            elif j["metodo"] == "PORT":
+                from . import frontier
+                rec = frontier.port(prof, q, path, camp.info["consultas"], camp.info["hash_consultas"],
+                                    os.path.join(camp.dir, "certificates"), verifier, j["orcamento_s"],
+                                    j["ordem"], t_inic)
+            elif j["metodo"] in TRUTH_METHODS:
+                from . import truth
+                rec = truth.run(session, j["metodo"], prof, q, queries, j["orcamento_s"], j["semente"])
+                rec["grupo"] = j.get("grupo")
+                rec.update(runner.provenance())
+            elif j["metodo"].startswith(("M1-", "M2-", "M3-", "M4-", "M5-")) or j["metodo"] == "SMOOTH-OPF":
+                from . import methods
+                cert_dir = os.path.join(camp.dir, "certificates")
+                os.makedirs(cert_dir, exist_ok=True)
+                rec = methods.run(j["metodo"], prof, q, queries, j["orcamento_s"], j["semente"], cert_dir,
+                                  j["job_id"])
+                rec.update(runner.provenance())
+            elif j["metodo"] in ("SMOOTH", "CORE-DIRECT", "CORE-CERT"):
+                from . import cores
+                cert_dir = os.path.join(camp.dir, "certificates")
+                os.makedirs(cert_dir, exist_ok=True)
+                rec = cores.run(j["metodo"], prof, q, j["orcamento_s"], j["semente"], cert_dir, j["job_id"])
+                rec.update(runner.provenance())
+            elif j["metodo"] in configs:
                 cert_dir = os.path.join(camp.dir, "certificates")
                 os.makedirs(cert_dir, exist_ok=True)
                 rec = runner.timed_dsub(prof, q, path, camp.info["consultas"], camp.info["hash_consultas"],
                                         cert_dir, verifier, configs[j["metodo"]], budget=j["orcamento_s"],
                                         order=j["ordem"], t_inic=t_inic)
                 rec["metodo"] = j["metodo"]
-            elif j["metodo"] == "E0":
+            elif j["metodo"] in ("E0", "E0-T"):
                 from .evaluate import enumerate_all
                 e = enumerate_all(prof, time_limit=j["orcamento_s"])
-                rec = {"metodo": "E0", "query_id": j["query_id"],
+                rec = {"metodo": j["metodo"], "query_id": j["query_id"],
                        "U_estrela": None if e.optimum is None else int(e.optimum.value),
                        "completa": bool(e.completed), "selecoes_avaliadas": int(e.selections),
                        "t_enumeracao_s": e.seconds, "veredito": None}
+                if j["metodo"] == "E0-T" and e.completed and e.optimum is not None:
+                    go = int(e.optimum.value) >= int(q["K"]) + 1
+                    rec.update(veredito="GO" if go else "NO-GO", K=int(q["K"]),
+                               T_qualquer_s=e.seconds if go else None, T_neg_s=None if go else e.seconds,
+                               regra_GO={"x": list(map(int, e.optimum.x)), "t": int(e.optimum.t),
+                                         "valor": int(e.optimum.value)} if go else None,
+                               dentro_do_orcamento=e.seconds <= j["orcamento_s"])
                 rec.update(runner.provenance())
             else:
                 rec = runner.timed_solver(j["metodo"], prof, q, camp.info["hash_consultas"], j["semente"],
@@ -316,7 +486,15 @@ def run_worker(camp_dir: str, worker: str, worker_class: str, launch: str, use_g
                         "trabalhador": worker, "licenca": lic if j["gurobi"] else None,
                         "inicio": start, "fim": now(), "lancamento": launch,
                         "orcamento_s": j["orcamento_s"]})
+            if j["papel"] == "controle":
+                rec["verdade_esperada"] = j.get("verdade_esperada")
+                bad = check_control(j, rec)
+                if bad:
+                    rec["controle_falhou"] = bad
             _atomic_json(camp.result_path(j["job_id"]), rec)
+            if j["papel"] == "controle" and rec.get("controle_falhou"):
+                camp.stop(f"{j['job_id']} {j['metodo']} {q['rotulos'][0]}: {rec['controle_falhou']}")
+                say(tag, f"CONTROL FAILED, campaign stopped: {rec['controle_falhou']}")
             count += 1
             say(tag, f"{j['job_id']} {j['papel']} {j['metodo']} seed={j['semente']} {q['rotulos'][0]}: "
                      f"{rec.get('veredito')} T-={rec.get('T_neg_s')} failure={rec.get('falha')}")

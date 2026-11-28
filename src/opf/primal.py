@@ -42,13 +42,16 @@ class _Budget(Exception):
 class _Evaluator:
     """F from a score vector, counting evaluations against a fixed budget."""
 
-    def __init__(self, prof: Profiles, budget: int | None):
+    def __init__(self, prof: Profiles, budget: int | None, deadline: float | None = None):
         self.prof = prof
         self.budget = budget
+        self.deadline = deadline
         self.used = 0
 
     def F(self, scores: np.ndarray) -> tuple[int, int]:
         if self.budget is not None and self.used >= self.budget:
+            raise _Budget()
+        if self.deadline is not None and self.used > 0 and time.perf_counter() >= self.deadline:
             raise _Budget()
         self.used += 1
         return best_threshold(scores, self.prof.w, self.prof.Q)
@@ -128,15 +131,18 @@ def _first_improvement(prof, ev, order, x, scores, value):
     return None
 
 
-def run(prof: Profiles, budget: int | None, seed: int = 0, level: str = "W2") -> PrimalResult:
-    """W1 (level='W1') or W1 followed by the W2 local search (level='W2')."""
+def run(prof: Profiles, budget: int | None, seed: int = 0, level: str = "W2",
+        time_limit: float | None = None) -> PrimalResult:
+    """W1 (level='W1') or W1 followed by the W2 local search (level='W2').
+    time_limit exists only for the calibration of the budget (Section 3.2):
+    the screening itself never uses a clock."""
     if level not in ("W1", "W2"):
         raise ValueError("level must be W1 or W2")
     if budget is not None and budget < 1:
         raise ValueError("the budget must allow at least one evaluation of F")
     start_clock = time.perf_counter()
     m = prof.m
-    ev = _Evaluator(prof, budget)
+    ev = _Evaluator(prof, budget, None if time_limit is None else start_clock + time_limit)
     trace = []
     best = (-1, None, None)          # (value, x, t)
     evaluated = []                   # (value, x) of W1 selections evaluated

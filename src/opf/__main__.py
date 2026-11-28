@@ -56,6 +56,28 @@
                                            train one pool cell
     python -m opf pools-plan --out DIR --order-seed N [--datasets a,b] [--seeds 0,1,2] [--kinds arvores]
                                            pool cells as an untimed campaign (efficiency cores)
+    python -m opf pilot-calibrate [--pools data/pools] [--out results/pilot/w2_calibracao.json]
+                                           W2 budget per m: evaluations in 60 s on Taiwan, median, run alone
+    python -m opf pilot-screen-plan --out DIR --order-seed N
+                                           the screening of the 162 pilot cells as an untimed campaign
+    python -m opf pilot-registry --campaign DIR [--out results/pilot/queries.jsonl]
+                                           the pilot query registry (write once) from the screening campaign
+    python -m opf pilot-report --campaign DIR [--queries results/pilot/queries.jsonl]
+                                           coverage, curves, reference, conflicts, cost per node and gates
+    python -m opf study-select --seed N     the test set of the improvement study (hard queries, controls)
+    python -m opf study-plan --out DIR --order-seed N [--long]
+                                           D-sub-BR0, P3A, MX, Hamming primal and root diagnostics
+    python -m opf study-report --campaign DIR [DIR]
+                                           one table: verdicts, root bounds, column structure
+    python -m opf cores-plan --out DIR --order-seed N
+                                           joint-core test: SMOOTH, CORE-DIRECT, CORE-CERT on the open P/R
+                                           pilot queries, and E0 on every open query with m = 20
+    python -m opf cores-report --campaign DIR
+                                           one table per query against the pilot confrontation
+    python -m opf methods-plan --out DIR --order-seed N
+                                           methods 1 and 2 of 24/11 on every open pilot query
+    python -m opf methods-report --campaign DIR [--prior DIR ...]
+                                           one report per method family, against the pilot and earlier tests
     python -m opf pools-gate --archive DIR [--pools data/pools]
                                            gate of delivery 1b: retrained quantized P identical to the archive
 
@@ -604,6 +626,658 @@ def cmd_pools_gate(args) -> int:
     return 0 if ok else 1
 
 
+def cmd_pilot_calibrate(args) -> int:
+    from . import pilot
+    tag = "pilot-calibrate"
+    if os.path.exists(args.out):
+        say(tag, f"FAIL {args.out} exists; the calibration is frozen once")
+        return 1
+    ms = [int(x) for x in args.ms.split(",")]
+    from . import primal
+    primal.run(pilot.cell_instance(pilot.load_pool(args.pools, "taiwan", 0), "P", 20, 5)[0].profiles, budget=50)
+    out = {"segundos_alvo": args.seconds, "base": "taiwan", "por_m": {}}
+    for m in ms:
+        r = pilot.calibrate(args.pools, m, seconds=args.seconds, log=lambda s_: say(tag, s_))
+        out["por_m"][str(m)] = r
+        say(tag, f"m={m}: W2 budget (median of {len(r['instancias'])} Taiwan instances) = {r['orcamento_W2']} evaluations")
+    os.makedirs(os.path.dirname(args.out) or ".", exist_ok=True)
+    with open(args.out, "x", encoding="utf-8") as fh:
+        json.dump(out, fh, indent=1, sort_keys=True)
+    say(tag, "budgets " + json.dumps({m: out["por_m"][m]["orcamento_W2"] for m in out["por_m"]}) + f" written to {args.out}")
+    return 0
+
+
+def cmd_pilot_screen_plan(args) -> int:
+    from . import campaign, pilot
+    with open(args.calibration, encoding="utf-8") as fh:
+        cal = json.load(fh)
+    budgets = {int(m): int(v["orcamento_W2"]) for m, v in cal["por_m"].items()}
+    jobs = [campaign.job("SCREEN", pilot.label(c), 0, 0.0, extra={"celula": c, "orcamento_W2": budgets[c["m"]]})
+            for c in pilot.cells()]
+    campaign.write_plan(args.out, None, ".", jobs, args.order_seed,
+                        meta={"tipo": "triagem_piloto", "orcamentos_W2": budgets})
+    say("pilot-screen-plan", f"{len(jobs)} cell(s) written to {args.out}; W2 budgets {budgets}")
+    return 0
+
+
+def cmd_pilot_registry(args) -> int:
+    from . import campaign
+    from .registry import QueryRegistry
+    tag = "pilot-registry"
+    camp = campaign.Campaign(args.campaign)
+    runs = camp.collect()
+    if len(runs) < len(camp.plan):
+        say(tag, f"FAIL the screening is not finished ({len(runs)} of {len(camp.plan)} cells)")
+        return 1
+    reg = QueryRegistry()
+    for r in sorted(runs, key=lambda r: r["ordem_plano"]):
+        reg.add(r["consulta"])
+    h = reg.write(args.out)
+    counts = {}
+    for q in reg.queries.values():
+        k = (q["base"], q["representacao"], q["classe_inicial"])
+        counts[k] = counts.get(k, 0) + q["peso"]
+    for (b, rep, cls), n in sorted(counts.items()):
+        say(tag, f"{b} {rep} {cls}: {n} cell(s)")
+    say(tag, f"{len(reg.queries)} distinct quer(ies) from {len(runs)} cell(s) written to {args.out} sha256={h}")
+    say(tag, f"signature (every field except times) = {reg.signature()}")
+    return 0
+
+
+def cmd_pilot_report(args) -> int:
+    from . import campaign, pilot_report
+    from .registry import read_jsonl
+    from .stats import as_json
+    camp = campaign.Campaign(args.campaign)
+    runs = camp.collect()
+    rep = pilot_report.report(read_jsonl(args.queries), runs)
+    md = pilot_report.markdown(rep)
+    os.makedirs(os.path.dirname(args.out) or ".", exist_ok=True)
+    with open(args.out + ".md", "w", encoding="utf-8") as fh:
+        fh.write(md)
+    with open(args.out + ".json", "w", encoding="utf-8") as fh:
+        json.dump(rep, fh, indent=1, sort_keys=True, default=lambda v: float(v))
+    print(md)
+    say("pilot-report", f"{len(runs)} run(s) of {len(camp.plan)}; written to {args.out}.md and {args.out}.json")
+    return 0
+
+
+def cmd_study_select(args) -> int:
+    from . import campaign, study
+    from .registry import read_jsonl
+    if os.path.exists(args.out):
+        say("study-select", f"FAIL {args.out} exists; the test set is fixed once")
+        return 1
+    sel = study.select(read_jsonl(args.queries), campaign.Campaign(args.campaign).collect(), args.seed)
+    os.makedirs(os.path.dirname(args.out) or ".", exist_ok=True)
+    with open(args.out, "x", encoding="utf-8") as fh:
+        json.dump(sel, fh, indent=1)
+    for q in sel["consultas"]:
+        say("study-select", f"{q['grupo']}: {q['rotulo']} ({q['query_id']})")
+    say("study-select", f"{len(sel['consultas'])} quer(ies) written to {args.out} (seed {args.seed})")
+    return 0
+
+
+def cmd_study_plan(args) -> int:
+    from . import campaign
+    with open(args.selection, encoding="utf-8") as fh:
+        sel = json.load(fh)
+    jobs = []
+    for q in sel["consultas"]:
+        hard = q["grupo"].startswith("dificil")
+        if args.long:
+            if hard:
+                jobs.append(campaign.job("D-sub-BR0", q["query_id"], 0, args.long_budget))
+            continue
+        for mth in ("D-sub-BR0", "P3A", "MX") + (("PRIMAL-H6",) if hard else ()):
+            jobs.append(campaign.job(mth, q["query_id"], 0, args.budget))
+        jobs.append(campaign.job("DIAG-RAIZ", q["query_id"], 0, args.diag_budget))
+        jobs.append(campaign.job("DIAG-ESTRUTURA", q["query_id"], 0, 0.0))
+    campaign.write_plan(args.out, args.queries, ".", jobs, args.order_seed,
+                        meta={"tipo": "estudo_melhorias", "selecao": args.selection, "longo": args.long})
+    say("study-plan", f"{len(jobs)} job(s) written to {args.out}")
+    return 0
+
+
+def cmd_cores_plan(args) -> int:
+    from . import campaign, cores
+    from .registry import read_jsonl
+    qs = read_jsonl(args.queries)
+    jobs = []
+    for q in cores.select_queries(qs):
+        jobs.append(campaign.job("SMOOTH", q["query_id"], 0, args.smooth_budget))
+        jobs.append(campaign.job("CORE-DIRECT", q["query_id"], 0, args.budget))
+        jobs.append(campaign.job("CORE-CERT", q["query_id"], 0, args.budget))
+    for q in cores.enumeration_queries(qs):
+        jobs.append(campaign.job("E0", q["query_id"], 0, args.e0_budget))
+    campaign.write_plan(args.out, args.queries, args.root, jobs, args.order_seed,
+                        meta={"tipo": "teste_nucleos", "pacote_sha256": cores.package_hash()})
+    say("cores-plan", f"{len(jobs)} job(s) written to {args.out}; package {cores.package_hash()[:12]}")
+    return 0
+
+
+def cmd_cores_report(args) -> int:
+    from . import campaign, cores, study
+    from .registry import read_jsonl
+    qs = {q["query_id"]: q for q in read_jsonl(args.queries)}
+    pilot = campaign.Campaign(args.pilot_campaign).collect()
+    truth = study.known_truth(pilot)
+    runs = campaign.Campaign(args.campaign).collect()
+    by = {(r["query_id"], r["metodo"]): r for r in runs}
+    best_dsub = {}
+    for r in pilot:
+        if r.get("metodo", "").startswith("D-sub") and r.get("veredito") in ("GO", "NO-GO"):
+            t = r.get("T_neg_s") if r["veredito"] == "NO-GO" else r.get("T_qualquer_s")
+            if t is not None and (r["query_id"] not in best_dsub or t < best_dsub[r["query_id"]][1]):
+                best_dsub[r["query_id"]] = (r["veredito"], t)
+
+    def e0_truth(qid):
+        e = by.get((qid, "E0"))
+        if e and e.get("completa") and e.get("U_estrela") is not None:
+            return ("GO" if e["U_estrela"] >= qs[qid]["K"] + 1 else "NO-GO"), e["t_enumeracao_s"]
+        return None, None
+
+    def cell(r):
+        if r is None:
+            return "-"
+        if r.get("falha"):
+            return "failure"
+        if r["veredito"] == "NO-GO":
+            return f"NO-GO {r['T_neg_s']:.0f}s"
+        if r["veredito"] == "GO":
+            return f"GO {r['T_qualquer_s']:.0f}s"
+        if r["metodo"] == "SMOOTH":
+            return f"L={r.get('L')} ({r.get('melhoria', 0):+d})"
+        return f"U-K={r['U'] - r['K']}" if r.get("U") is not None else "inc."
+    lines = ["| Query | Pilot truth | D-sub (pilot) | K | H_mon-K | L0 | SMOOTH | CORE-DIRECT | pair U-K | obstruction | "
+             "CORE-CERT | E0 |", "|---|---|---|---|---|---|---|---|---|---|---|---|"]
+    counts = {m: [0, 0] for m in cores.CORE_METHODS}
+    new = []
+    for qid in [q["query_id"] for q in cores.select_queries(list(qs.values()))]:
+        q = qs[qid]
+        d = by.get((qid, "CORE-DIRECT"))
+        e0, te0 = e0_truth(qid)
+        ds = best_dsub.get(qid)
+        for m in cores.CORE_METHODS:
+            r = by.get((qid, m))
+            if r and r["veredito"] in ("GO", "NO-GO") and (r.get("T_neg_s") or r.get("T_qualquer_s") or 1e9) <= 600:
+                counts[m][0] += 1
+                if truth.get(qid) is None:
+                    new.append(f"{q['rotulos'][0]}: {m} {r['veredito']}")
+            counts[m][1] += 1 if r else 0
+        ob = (d or {}).get("obstrucao") or {}
+        lines.append(f"| {q['rotulos'][0]} | {truth.get(qid) or '?'} | {'-' if ds is None else f'{ds[0]} {ds[1]:.0f}s'} | "
+                     f"{q['K']} | {'-' if q.get('limite_global') is None else q['limite_global'] - q['K']} | {q['L0']} | "
+                     f"{cell(by.get((qid, 'SMOOTH')))} | {cell(d)} | "
+                     f"{'-' if not d or d.get('U_pares') is None else d['U_pares'] - q['K']} | "
+                     f"{'-' if not ob else ('yes' if ob['inviabilidade_impossivel_no_acervo'] else 'no') + ' (' + str(ob['folga']) + ')'} | "
+                     f"{cell(by.get((qid, 'CORE-CERT')))} | {'-' if e0 is None else f'{e0} {te0:.0f}s'} |")
+    e0_rows = [r for r in runs if r["metodo"] == "E0"]
+    summary = [f"- {m}: decided {c[0]} of {c[1]} within 600 s" for m, c in counts.items()]
+    summary.append(f"- D-sub in the pilot: decided {sum(1 for q in cores.select_queries(list(qs.values())) if q['query_id'] in best_dsub)} of the same queries")
+    summary.append(f"- E0 (m = 20, every representation): complete {sum(1 for r in e0_rows if r.get('completa'))} of "
+                   f"{len(e0_rows)}; slowest {max([r['t_enumeracao_s'] for r in e0_rows] or [0]):.0f} s")
+    summary += ["- New decision on a query without pilot truth: " + n for n in new] or ["- No new decision on a query without pilot truth"]
+    md = "# Joint-core test on the open P/R pilot queries\n\n" + "\n".join(summary) + "\n\n" + "\n".join(lines) + "\n"
+    print(md)
+    os.makedirs(os.path.dirname(args.out) or ".", exist_ok=True)
+    with open(args.out, "w", encoding="utf-8") as fh:
+        fh.write(md)
+    say("cores-report", f"{len(runs)} record(s); table written to {args.out}")
+    return 0
+
+
+def cmd_methods_plan(args) -> int:
+    from . import campaign, methods
+    from .registry import read_jsonl
+    jobs = []
+    prim, bnd = {"12": (methods.PRIMAL, methods.BOUNDS), "3": (methods.PRIMAL3, methods.BOUNDS3),
+                 "final": (methods.PRIMAL_FINAL, methods.BOUNDS_FINAL)}[args.family]
+    qs = read_jsonl(args.queries)
+    for q in methods.plan_queries(qs):
+        for mth in prim:
+            jobs.append(campaign.job(mth, q["query_id"], 0, args.primal_budget))
+        for mth in bnd:
+            jobs.append(campaign.job(mth, q["query_id"], 0, args.bound_budget))
+    if args.family == "final":
+        for q in methods.enumeration_queries(qs):
+            jobs.append(campaign.job("E0-T", q["query_id"], 0, args.e0_budget))
+    campaign.write_plan(args.out, args.queries, args.root, jobs, args.order_seed,
+                        meta={"tipo": {"12": "metodos_1_e_2", "3": "metodo_3", "final": "metodos_3_a_5"}[args.family]})
+    say("methods-plan", f"{len(jobs)} job(s) written to {args.out}")
+    return 0
+
+
+def _truth_inputs(args):
+    from . import campaign, truth
+    from .registry import read_jsonl
+    qs = read_jsonl(args.queries)
+    Q = {q["query_id"]: q for q in qs}
+    prior = []
+    for c in [args.pilot_campaign] + list(args.prior):
+        prior += campaign.Campaign(c).collect()
+    return qs, Q, truth.known_truth(prior, Q)
+
+
+def cmd_truth_plan(args) -> int:
+    from . import campaign, truth
+    qs, Q, known = _truth_inputs(args)
+    jobs, hard, ctrl = truth.plan(qs, known, args.fni_budget, args.damage_budget, args.control_budget)
+    say("truth-plan", f"{len(hard)} open queries without truth: " + "; ".join(q["rotulos"][0] for q in hard))
+    say("truth-plan", "controls: " + "; ".join(f"{q['rotulos'][0]} ({known[q['query_id']]})" for q in ctrl))
+    campaign.write_plan(args.out, args.queries, args.root, jobs, args.order_seed, meta={"tipo": "verdade"})
+    say("truth-plan", f"{len(jobs)} job(s) written to {args.out}")
+    return 0
+
+
+def cmd_truth_report(args) -> int:
+    from . import campaign
+    qs, Q, known = _truth_inputs(args)
+    runs = campaign.Campaign(args.campaign).collect()
+    out = ["# Truth campaign (damage-bounded search, rejected-weight intervals, long M-max)", ""]
+    conflicts = [r for r in runs if r.get("veredito") in ("GO", "NO-GO") and known.get(r["query_id"])
+                 and known[r["query_id"]] != r["veredito"]]
+    out.append(f"Runs: {len(runs)}. Conflicts with earlier truth: {len(conflicts)}.")
+    for r in conflicts:
+        out.append(f"- CONFLICT {Q[r['query_id']]['rotulos'][0]} {r['metodo']} {r['veredito']} vs {known[r['query_id']]}")
+    out.append("")
+    for grp, title in (("quase_GO", "Near-GO queries at 1:1 (damage-bounded search)"),
+                       ("dificil", "Queries at 20:1 (rejected-weight intervals vs long M-max)"),
+                       ("controle", "Controls with known truth")):
+        rs = sorted((r for r in runs if r.get("grupo") == grp), key=lambda r: (Q[r["query_id"]]["rotulos"][0], r["metodo"]))
+        if not rs:
+            continue
+        out += [f"## {title}", "", "| Query | Method | Verdict | Time (s) | Details |", "|---|---|---|---|---|"]
+        for r in rs:
+            tm = r.get("T_qualquer_s") or r.get("T_neg_s") or r.get("t_total_s")
+            if r["metodo"] == "T-FNI":
+                det = (f"D={r.get('D')} Lmax={r.get('L_max')} excluded {100 * (r.get('fracao_excluida') or 0):.1f}% "
+                       f"intervals {len(r.get('intervalos') or [])} open {len(r.get('intervalos_abertos') or [])} best V-(K+1)="
+                       f"{(r.get('melhor_V') or 0) - r['K'] - 1:+d}")
+            elif r["metodo"] == "T-MMAX":
+                b = r.get("limite_final")
+                det = f"bound-K={'-' if b is None else round(b - r['K'])} nodes={r.get('nos')}"
+            else:
+                det = f"start L-(K+1)={(r.get('L_inicio') or 0) - r['K'] - 1:+d}"
+                if r["veredito"] == "GO":
+                    det += (f"; trees changed {r.get('arvores_alteradas')}, lost {r.get('perfis_perdidos')} profiles "
+                            f"(weight {r.get('peso_perdido')}), corrected {r.get('perfis_corrigidos')} (weight {r.get('peso_corrigido')})")
+                elif r.get("vizinhanca_excluida"):
+                    det += "; neighborhood excluded (infeasible)"
+            fail = f" ({r['falha']})" if r.get("falha") else ""
+            out.append(f"| {Q[r['query_id']]['rotulos'][0]} | {r['metodo']} | {r['veredito']}{fail} | "
+                       f"{'-' if tm is None else f'{tm:.0f}'} | {det} |")
+        out.append("")
+    new = sorted({Q[r["query_id"]]["rotulos"][0] + " " + r["veredito"] for r in runs
+                  if r.get("veredito") in ("GO", "NO-GO") and r["query_id"] not in known})
+    out += ["## New truths", ""] + ([f"- {n}" for n in new] or ["- none"]) + [""]
+    os.makedirs(os.path.dirname(args.out) or ".", exist_ok=True)
+    with open(args.out, "w", encoding="utf-8") as fh:
+        fh.write("\n".join(out))
+    print("\n".join(out))
+    return 0
+
+
+def cmd_frontier_screen_plan(args) -> int:
+    from . import campaign, pilot
+    with open(args.calibration, encoding="utf-8") as fh:
+        cal = json.load(fh)
+    calibrated = {int(m): int(v["orcamento_W2"]) for m, v in cal["por_m"].items()}
+    budgets = {m: pilot.w2_budget(m, calibrated) for m in pilot.FRONTIER_MS}
+    jobs = [campaign.job("SCREEN", pilot.label(c), 0, 0.0, extra={"celula": c, "orcamento_W2": budgets[c["m"]]})
+            for c in pilot.cells(ms=pilot.FRONTIER_MS)]
+    campaign.write_plan(args.out, None, ".", jobs, args.order_seed,
+                        meta={"tipo": "triagem_fronteira", "orcamentos_W2": {str(k): v for k, v in budgets.items()},
+                              "orcamentos_calibrados": {str(k): v for k, v in calibrated.items()}})
+    say("frontier-screen-plan", f"{len(jobs)} cell(s) written to {args.out}; W2 budgets {budgets}")
+    return 0
+
+
+def cmd_frontier_plan(args) -> int:
+    from . import campaign, frontier_plan, truth
+    from .registry import read_jsonl
+    tag = "frontier-plan"
+    pilot_q = read_jsonl(args.pilot_queries)
+    front_q = read_jsonl(args.frontier_queries)
+    qs = frontier_plan.combined_registry(pilot_q, front_q)
+    text = "".join(json.dumps(q, sort_keys=True, ensure_ascii=True) + "\n" for q in qs)
+    if os.path.exists(args.registry):
+        if open(args.registry, encoding="utf-8").read() != text:
+            say(tag, f"FAIL {args.registry} exists with other content; it is never overwritten")
+            return 1
+    else:
+        os.makedirs(os.path.dirname(args.registry) or ".", exist_ok=True)
+        with open(args.registry, "w", encoding="utf-8") as fh:
+            fh.write(text)
+    Q = {q["query_id"]: q for q in pilot_q + front_q}
+    pilot_runs = campaign.Campaign(args.pilot_campaign).collect()
+    prior = list(pilot_runs)
+    for c in args.prior:
+        prior += campaign.Campaign(c).collect()
+    known = truth.known_truth(prior, Q)
+    ctrl = frontier_plan.controls(qs, known, pilot_runs)
+    kinds = [known[q["query_id"]] for q in ctrl]
+    if kinds.count("NO-GO") < 2 or kinds.count("GO") < 1:
+        say(tag, f"FAIL controls found: {kinds}; at least two NO-GO and one GO are needed")
+        return 1
+    first, measured, untimed = frontier_plan.jobs(qs, ctrl, known, args.budget)
+    campaign.write_plan(args.out, args.registry, ".", measured + untimed, args.order_seed, load=None,
+                        meta={"tipo": "fronteira", "controles": [q["query_id"] for q in ctrl]}, first=first)
+    opened = sum(q["classe_inicial"] == "aberta" for q in qs)
+    by_m = {}
+    for q in qs:
+        if q["classe_inicial"] == "aberta":
+            by_m[int(q["m"])] = by_m.get(int(q["m"]), 0) + 1
+    say(tag, "controls: " + "; ".join(f"{q['rotulos'][0]} ({known[q['query_id']]})" for q in ctrl))
+    say(tag, f"{opened} open quer(ies) by m {dict(sorted(by_m.items()))}; {len(first)} control job(s), "
+             f"{len(measured)} timed job(s), {len(untimed)} probe job(s) written to {args.out}")
+    return 0
+
+
+def cmd_frontier_report(args) -> int:
+    from . import campaign, frontier_plan, truth
+    from .registry import read_jsonl
+    camp = campaign.Campaign(args.campaign)
+    Q = {q["query_id"]: q for q in read_jsonl(camp.info["consultas"])}
+    prior = []
+    for c in [args.pilot_campaign] + list(args.prior):
+        prior += campaign.Campaign(c).collect()
+    known = truth.known_truth(prior, Q)
+    text = frontier_plan.report(Q, camp.collect(), known)
+    if camp.stopped():
+        text = f"**Campaign stopped by a control:** {camp.stopped()}\n\n" + text
+    os.makedirs(os.path.dirname(args.out) or ".", exist_ok=True)
+    with open(args.out, "w", encoding="utf-8") as fh:
+        fh.write(text)
+    print(text)
+    return 0
+
+
+def cmd_final_screen_plan(args) -> int:
+    from . import campaign, final_plan, pilot
+    with open(args.calibration, encoding="utf-8") as fh:
+        cal = json.load(fh)
+    calibrated = {int(m): int(v["orcamento_W2"]) for m, v in cal["por_m"].items()}
+    budgets = {m: pilot.w2_budget(m, calibrated) for m in pilot.GRID_MS}
+    jobs = [campaign.job("SCREEN", pilot.label(c), 0, 0.0, extra={"celula": c, "orcamento_W2": budgets[c["m"]]})
+            for c in final_plan.cells()]
+    campaign.write_plan(args.out, None, ".", jobs, args.order_seed,
+                        meta={"tipo": "triagem_avaliacao", "orcamentos_W2": {str(k): v for k, v in budgets.items()}})
+    say("final-screen-plan", f"{len(jobs)} cell(s) of {len(final_plan.EVALUATION)} evaluation datasets written to "
+                             f"{args.out}; W2 budgets {budgets}")
+    return 0
+
+
+def cmd_final_plan(args) -> int:
+    from . import campaign, final_plan
+    from .registry import read_jsonl
+    tag = "final-plan"
+    evalq = read_jsonl(args.queries)
+    front = campaign.Campaign(args.frontier_campaign)
+    ctrl_ids = front.info.get("controles") or []
+    devq = {q["query_id"]: q for q in read_jsonl(front.info["consultas"])}
+    truth = {}
+    for r in front.collect():
+        if r.get("verdade_esperada"):
+            truth[r["query_id"]] = r["verdade_esperada"]
+    ctrl = [devq[i] for i in ctrl_ids if i in devq and i in truth]
+    if len(ctrl) != len(ctrl_ids) or not ctrl:
+        say(tag, "FAIL the controls of the frontier pilot were not found")
+        return 1
+    qs = {q["query_id"]: q for q in evalq}
+    for q in ctrl:
+        qs.setdefault(q["query_id"], q)
+    text = "".join(json.dumps(qs[k], sort_keys=True, ensure_ascii=True) + "\n" for k in sorted(qs))
+    if os.path.exists(args.registry):
+        if open(args.registry, encoding="utf-8").read() != text:
+            say(tag, f"FAIL {args.registry} exists with other content; it is never overwritten")
+            return 1
+    else:
+        os.makedirs(os.path.dirname(args.registry) or ".", exist_ok=True)
+        with open(args.registry, "w", encoding="utf-8") as fh:
+            fh.write(text)
+    first, measured = final_plan.main_jobs(evalq, ctrl, truth, args.budget, args.order_seed)
+    proj = final_plan.projection(len(measured), sum(j["metodo"] == "M-max" for j in measured), args.start,
+                                 args.budget)
+    campaign.write_plan(args.out, args.registry, ".", measured, args.order_seed, first=first,
+                        meta={"tipo": "avaliacao_principal", "controles": ctrl_ids,
+                              "metodos": list(final_plan.MAIN), "fases": {"1": list(final_plan.PHASE_A),
+                                                                          "2": list(final_plan.PHASE_B)},
+                              "semente_repeticao": args.order_seed, "semente_repeticao_solucionadores": 1,
+                              "projecao_contingencia": proj})
+    by_base = {}
+    for q in evalq:
+        if q["classe_inicial"] == "aberta":
+            by_base[q["base"]] = by_base.get(q["base"], 0) + 1
+    rep = sum(j.get("bloco") == "repeticao" for j in measured)
+    fa = sum(j["fase"] == 1 for j in measured)
+    say(tag, f"open queries by dataset {dict(sorted(by_base.items()))}")
+    say(tag, f"{len(first)} control job(s); phase A (core) {fa} job(s); phase B {len(measured) - fa} job(s); "
+             f"{rep} of them are repetitions; written to {args.out}")
+    say(tag, f"ceiling of the main block {len(measured) * args.budget / 3600:.0f} h of slot "
+             f"({len(measured) * args.budget / 6 / 86400:.1f} days on 6 slots)")
+    say(tag, "contingency projection (Section 12): " + json.dumps(proj))
+    if not proj["cabe"] or proj["cortes"]:
+        say(tag, "the projection asks for cuts: send it to Humberto before launching")
+    return 0
+
+
+def cmd_final_report(args) -> int:
+    from . import campaign, final_report
+    camp = campaign.Campaign(args.campaign)
+    text = final_report.report(camp.info["consultas"], camp.collect(), args.out_dir, args.cutoff, reps=args.reps)
+    if camp.stopped():
+        text = f"**Campaign stopped by a control:** {camp.stopped()}\n\n" + text
+    with open(os.path.join(args.out_dir, "relatorio_final.md"), "w", encoding="utf-8") as fh:
+        fh.write(text)
+    print(text)
+    return 0
+
+
+def cmd_reference_diagnostic_plan(args) -> int:
+    from . import campaign, final_plan
+    from .registry import read_jsonl
+    tag = "reference-diagnostic-plan"
+    qs = final_plan.reference_queries(read_jsonl(args.queries))
+    if len(qs) != 12:
+        say(tag, f"FAIL {len(qs)} open development queries found; Section 10.9 expects 12")
+        return 1
+    methods = args.methods.split(",") if args.methods else list(final_plan.SOLVERS)
+    if any(m not in final_plan.SOLVERS for m in methods):
+        say(tag, f"FAIL methods must be among {final_plan.SOLVERS}")
+        return 1
+    if args.bases:
+        qs = [q for q in qs if q["base"] in args.bases.split(",")]
+    jobs = [campaign.job(m, q["query_id"], 0, args.budget, extra={"bloco": "diagnostico_referencia"})
+            for q in qs for m in methods]
+    campaign.write_plan(args.out, args.queries, ".", jobs, args.order_seed,
+                        meta={"tipo": "diagnostico_referencia", "diagnostico": final_plan.REFERENCE_DIAG})
+    say(tag, f"{len(qs)} queries, {len(jobs)} job(s) of {', '.join(methods)} written to {args.out}")
+    return 0
+
+
+def cmd_reference_diagnostic_report(args) -> int:
+    from . import campaign, final_plan
+    from .registry import read_jsonl
+    camp = campaign.Campaign(args.campaign)
+    Q = {q["query_id"]: q for q in read_jsonl(camp.info["consultas"])}
+    text = final_plan.reference_report(Q, camp.collect())
+    os.makedirs(os.path.dirname(args.out) or ".", exist_ok=True)
+    with open(args.out, "w", encoding="utf-8") as fh:
+        fh.write(text)
+    print(text)
+    return 0
+
+
+def cmd_restriction_check(args) -> int:
+    """Test 33 (e): positives kept by the integer rule against the D-sub-R records."""
+    from . import campaign, dsub
+    from .registry import read_jsonl
+    tag = "restriction-check"
+    camp = campaign.Campaign(args.campaign)
+    Q = {q["query_id"]: q for q in read_jsonl(camp.info["consultas"])}
+    cache = campaign.InstanceCache(camp, Q)
+    seen = bad = 0
+    for r in camp.collect():
+        if r.get("configuracao") != "D-sub-R" and r.get("metodo") != "D-sub-R":
+            continue
+        if r.get("positivos_mantidos") in (None, -1):
+            continue
+        prof = cache.get(r["query_id"])[0]           # (profiles, instance path)
+        K = int(Q[r["query_id"]]["K"])
+        kept = len(dsub.restricted_positives(prof, K, 1.4)) if prof.h_free - K > 0 else prof.positive.size
+        seen += 1
+        if kept != int(r["positivos_mantidos"]):
+            bad += 1
+            say(tag, f"DIFFERS {Q[r['query_id']]['rotulos'][0]}: integer rule {kept}, recorded {r['positivos_mantidos']}")
+    say(tag, f"{'PASS' if seen and not bad else 'FAIL'} {seen} D-sub-R record(s) checked, {bad} difference(s)")
+    return 0 if seen and not bad else 1
+
+
+def cmd_methods_report(args) -> int:
+    from . import campaign, methods, study
+    from .registry import read_jsonl
+    qs = {q["query_id"]: q for q in read_jsonl(args.queries)}
+    prior = campaign.Campaign(args.pilot_campaign).collect()
+    for c in args.prior:
+        prior += campaign.Campaign(c).collect()
+    truth = study.known_truth(prior)
+    for r in prior:                                    # complete enumerations of earlier tests
+        if r.get("metodo") == "E0" and r.get("completa") and r.get("U_estrela") is not None:
+            K = qs[r["query_id"]]["K"]
+            truth.setdefault(r["query_id"], "GO" if r["U_estrela"] >= K + 1 else "NO-GO")
+    runs = []
+    for c in args.campaign:
+        runs += campaign.Campaign(c).collect()
+    by = {(r["query_id"], r["metodo"]): r for r in runs}
+    open_q = methods.plan_queries(list(qs.values()))
+    conflicts, new = [], {}
+    for r in runs:
+        t = truth.get(r["query_id"])
+        if r["veredito"] in ("GO", "NO-GO"):
+            if t and t != r["veredito"]:
+                conflicts.append(f"{qs[r['query_id']]['rotulos'][0]}: {r['metodo']} {r['veredito']} vs {t}")
+            if t is None:
+                new.setdefault(r["query_id"], []).append(f"{r['metodo']} {r['veredito']}")
+
+    def cell(r, key="L"):
+        if r is None:
+            return "-"
+        if r.get("falha") and r.get("falha") != "limite_de_busca":
+            return "failure"
+        if r["veredito"] == "GO":
+            return f"GO {r['T_qualquer_s']:.1f}s ({r.get('estagio_GO') or r['metodo']})"
+        if r["veredito"] == "NO-GO":
+            return f"NO-GO {r['T_neg_s']:.0f}s"
+        if r["metodo"].startswith("D-sub"):
+            return f"inc. ({int(r.get('nos') or 0)} nodes)"
+        if r["metodo"].startswith("E0"):
+            return "incomplete"
+        if key == "L":
+            return f"{r['L'] - r['K'] - 1:+d}"
+        return f"{r['U'] - r['K']}"
+    out = ["# External methods on the open pilot queries", ""]
+    out.append("Primal cells: GO with time and stage, or L - (K + 1) (negative = still short). "
+               "Bound cells: NO-GO with time, or U - K.")
+    out.append("")
+    for fam, prim, bnd in (("Method 1 (200 to 1,024 classifiers)", ("M1-BLOCK-R", "M1-BLOCK-G", "M1-MARGIN"),
+                            ("M1-CARD",)),
+                           ("Method 2 (Jensen, pairs and triples)", ("M2-RELINK",), ("M2-JENSEN",)),
+                           ("Method 3 (joint scale: residual edits, portfolio, cross-class pairings)",
+                            ("M3-EDITS", "M3-PORTFOLIO"), ("M3-PAIRING",)),
+                           ("Method 4 (NO-GO: pairings with Jensen on the contrasts)", (), ("M4-PAIRJ",)),
+                           ("Method 5 (bottlenecks: radius-3 ball, quartet lifting, sparse D-sub)",
+                            ("M5-BALL3",), ("M5-LIFT", "D-sub-SPARSE")),
+                           ("Smoothed search in our code and timed enumeration", ("SMOOTH-OPF",), ("E0-T",))):
+        if not any(r["metodo"] in prim + bnd for r in runs):
+            continue
+        out += [f"## {fam}", ""]
+        for mth in prim + bnd:
+            rs = [by.get((q["query_id"], mth)) for q in open_q]
+            dec = [r for r in rs if r and r["veredito"] in ("GO", "NO-GO") and
+                   (r.get("T_qualquer_s") or r.get("T_neg_s") or 1e9) <= 600]
+            nw = [r for r in dec if truth.get(r["query_id"]) is None]
+            fails = sum(1 for r in rs if r and r.get("falha") and r.get("falha") != "limite_de_busca")
+            out.append(f"- {mth}: decided {len(dec)} of {sum(1 for r in rs if r)}; new (no earlier truth) "
+                       f"{len(nw)}; failures {fails}")
+        out.append("")
+        head = "| Query | Truth before | K | L0 | archive | " + " | ".join(prim + bnd) + " | H_mon-K | NO-GO for every cost from |"
+        out += [head, "|" + "---|" * (head.count("|") - 1)]
+        for q in open_q:
+            qid = q["query_id"]
+            a = next((by.get((qid, mth)) for mth in prim if by.get((qid, mth))), None)
+            arch = "-" if not a or a.get("L_arquivo") is None else f"{a['L_arquivo'] - q['K'] - 1:+d}"
+            ext = [by.get((qid, mth), {}).get("custo_a_partir_do_qual_NO_GO") for mth in bnd]
+            ext = [e for e in ext if e is not None]
+            out.append(f"| {q['rotulos'][0]} | {truth.get(qid) or '?'} | {q['K']} | {q['L0'] - q['K'] - 1:+d} | {arch} | "
+                       + " | ".join(cell(by.get((qid, mth))) for mth in prim) + " | "
+                       + " | ".join(cell(by.get((qid, mth)), "U") for mth in bnd) + " | "
+                       + f"{'-' if q.get('limite_global') is None else q['limite_global'] - q['K']} | "
+                       + f"{min(ext) if ext else '-'} |")
+        out.append("")
+    out.append("## Conflicts with earlier truth")
+    out += [f"- {c}" for c in conflicts] or ["- none"]
+    out.append("")
+    out.append("## Queries decided for the first time")
+    out += [f"- {qs[q]['rotulos'][0]}: {', '.join(v)}" for q, v in new.items()] or ["- none"]
+    left = [q for q in open_q if truth.get(q["query_id"]) is None and q["query_id"] not in new]
+    out.append("")
+    out.append(f"Open queries without truth before: {sum(1 for q in open_q if truth.get(q['query_id']) is None)}; "
+               f"after: {len(left)}")
+    md = "\n".join(out) + "\n"
+    print(md)
+    os.makedirs(os.path.dirname(args.out) or ".", exist_ok=True)
+    with open(args.out, "w", encoding="utf-8") as fh:
+        fh.write(md)
+    say("methods-report", f"{len(runs)} record(s); report written to {args.out}")
+    return 0
+
+
+def cmd_study_report(args) -> int:
+    from . import campaign
+    with open(args.selection, encoding="utf-8") as fh:
+        sel = json.load(fh)
+    runs = []
+    for c in args.campaign:
+        runs += campaign.Campaign(c).collect()
+    by = {}
+    for r in runs:
+        key = (r["query_id"], r["metodo"], r.get("orcamento_s"))
+        by[key] = r
+    lines = ["| Group | Query | D-sub-BR0 600 | D-sub-BR0 3600 | P3A | MX | Primal H6 | H_mon-K | LP-K | Gap removed | Regions (fixed: H_par-K / LP-K) | Precedences / longest chain |",
+             "|---|---|---|---|---|---|---|---|---|---|---|---|"]
+
+    def v(r):
+        if r is None:
+            return "-"
+        if r.get("veredito") == "NO-GO" and r.get("T_neg_s") is not None:
+            return f"NO-GO {r['T_neg_s']:.0f}s"
+        if r.get("veredito") == "GO":
+            return f"GO {r.get('T_qualquer_s') or 0:.0f}s"
+        return f"inc. ({int(r.get('nos') or 0)} nodes)"
+    for q in sel["consultas"]:
+        qid = q["query_id"]
+        d = (by.get((qid, "DIAG-RAIZ", 1800.0)) or next((r for k, r in by.items() if k[0] == qid and k[1] == "DIAG-RAIZ"), None))
+        e = next((r for k, r in by.items() if k[0] == qid and k[1] == "DIAG-ESTRUTURA"), None)
+        dd = d.get("diagnostico") or {} if d else {}
+        ee = e.get("diagnostico") or {} if e else {}
+        frac = dd.get("fracao_da_distancia_eliminada")
+        lines.append(f"| {q['grupo']} | {q['rotulo']} | {v(by.get((qid, 'D-sub-BR0', 600.0)))} | "
+                     f"{v(by.get((qid, 'D-sub-BR0', 3600.0)))} | {v(by.get((qid, 'P3A', 600.0)))} | "
+                     f"{v(by.get((qid, 'MX', 600.0)))} | {v(by.get((qid, 'PRIMAL-H6', 600.0)))} | "
+                     f"{dd.get('distancia_H_mon', '-')} | "
+                     f"{'-' if dd.get('distancia_LP') is None else round(dd['distancia_LP'], 1)} | "
+                     f"{'-' if frac is None else f'{100 * frac:.0f}%'} | "
+                     f"{'; '.join(str(g['colunas_fixadas']) + ': ' + str(g['H_par'] - g['K']) + ' / ' + ('-' if g['LP_coberturas'] is None else str(round(g['LP_coberturas'] - g['K'], 1))) for g in dd.get('regioes', [])) or '-'} | "
+                     f"{ee.get('precedencias_estritas', '-')} / {ee.get('maior_cadeia', '-')} |")
+    md = "\n".join(lines) + "\n"
+    print(md)
+    with open(args.out, "w", encoding="utf-8") as fh:
+        fh.write(md)
+    say("study-report", f"{len(runs)} record(s); table written to {args.out}")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="opf", description="opera-formulations command line")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -723,6 +1397,134 @@ def main(argv: list[str] | None = None) -> int:
     p = sub.add_parser("pools-gate", help="gate of delivery 1b: retrained P identical to the archive")
     p.add_argument("--archive", required=True)
     p.add_argument("--pools", default="data/pools")
+    p = sub.add_parser("pilot-calibrate", help="calibrate the W2 budget on Taiwan (60 s median, run alone)")
+    p.add_argument("--pools", default="data/pools")
+    p.add_argument("--out", default="results/pilot/w2_calibracao.json")
+    p.add_argument("--ms", default="20,50,100")
+    p.add_argument("--seconds", type=float, default=60.0)
+    p = sub.add_parser("pilot-screen-plan", help="plan the screening of the 162 pilot cells as an untimed campaign")
+    p.add_argument("--out", required=True)
+    p.add_argument("--calibration", default="results/pilot/w2_calibracao.json")
+    p.add_argument("--order-seed", type=int, required=True)
+    p = sub.add_parser("study-select", help="fix the test set of the improvement study (hard queries and controls)")
+    p.add_argument("--queries", default="results/pilot/queries.jsonl")
+    p.add_argument("--campaign", default="results/campaigns/pilot-confronto")
+    p.add_argument("--seed", type=int, required=True)
+    p.add_argument("--out", default="results/estudo/consultas_teste.json")
+    p = sub.add_parser("study-plan", help="plan the improvement study on the fixed test set")
+    p.add_argument("--selection", default="results/estudo/consultas_teste.json")
+    p.add_argument("--queries", default="results/pilot/queries.jsonl")
+    p.add_argument("--out", required=True)
+    p.add_argument("--order-seed", type=int, required=True)
+    p.add_argument("--budget", type=float, default=600.0)
+    p.add_argument("--diag-budget", type=float, default=1800.0)
+    p.add_argument("--long", action="store_true")
+    p.add_argument("--long-budget", type=float, default=3600.0)
+    p = sub.add_parser("study-report", help="table of the improvement study")
+    p.add_argument("--selection", default="results/estudo/consultas_teste.json")
+    p.add_argument("--campaign", nargs="+", required=True)
+    p.add_argument("--out", default="results/estudo/relatorio_estudo.md")
+    p = sub.add_parser("cores-plan", help="plan the joint-core test on the open pilot queries")
+    p.add_argument("--queries", default="results/pilot/queries.jsonl")
+    p.add_argument("--out", required=True)
+    p.add_argument("--order-seed", type=int, required=True)
+    p.add_argument("--budget", type=float, default=600.0)
+    p.add_argument("--smooth-budget", type=float, default=120.0)
+    p.add_argument("--e0-budget", type=float, default=1800.0)
+    p.add_argument("--root", default=".", help="root of the archived registers (not used by pool queries)")
+    p = sub.add_parser("cores-report", help="table of the joint-core test")
+    p.add_argument("--campaign", required=True)
+    p.add_argument("--queries", default="results/pilot/queries.jsonl")
+    p.add_argument("--pilot-campaign", default="results/campaigns/pilot-confronto")
+    p.add_argument("--out", default="results/nucleos/relatorio_nucleos.md")
+    p = sub.add_parser("methods-plan", help="plan methods 1 and 2 on every open pilot query")
+    p.add_argument("--queries", default="results/pilot/queries.jsonl")
+    p.add_argument("--out", required=True)
+    p.add_argument("--order-seed", type=int, required=True)
+    p.add_argument("--primal-budget", type=float, default=120.0)
+    p.add_argument("--bound-budget", type=float, default=600.0)
+    p.add_argument("--family", choices=("12", "3", "final"), default="12",
+                   help="methods 1 and 2; method 3; or the final round (methods 3 to 5, smoothing, timed E0)")
+    p.add_argument("--e0-budget", type=float, default=1800.0)
+    p.add_argument("--root", default=".", help="root of the archived registers (not used by pool queries)")
+    p = sub.add_parser("methods-report", help="report of methods 1 and 2")
+    p.add_argument("--campaign", nargs="+", required=True)
+    p.add_argument("--queries", default="results/pilot/queries.jsonl")
+    p.add_argument("--pilot-campaign", default="results/campaigns/pilot-confronto")
+    p.add_argument("--prior", nargs="*", default=["results/campaigns/nucleos"])
+    p.add_argument("--out", default="results/metodos/relatorio_metodos.md")
+    for name, hlp in (("truth-plan", "plan the truth campaign on the open queries without truth"),
+                      ("truth-report", "report of the truth campaign")):
+        p = sub.add_parser(name, help=hlp)
+        p.add_argument("--queries", default="results/pilot/queries.jsonl")
+        p.add_argument("--pilot-campaign", default="results/campaigns/pilot-confronto")
+        p.add_argument("--prior", nargs="*", default=["results/campaigns/nucleos", "results/campaigns/metodos",
+                                                      "results/campaigns/final"])
+        if name == "truth-plan":
+            p.add_argument("--out", required=True)
+            p.add_argument("--order-seed", type=int, required=True)
+            p.add_argument("--fni-budget", type=float, default=3600.0)
+            p.add_argument("--damage-budget", type=float, default=1800.0)
+            p.add_argument("--control-budget", type=float, default=600.0)
+            p.add_argument("--root", default=".")
+        else:
+            p.add_argument("--campaign", required=True)
+            p.add_argument("--out", default="results/verdade/relatorio_verdade.md")
+    p = sub.add_parser("frontier-screen-plan", help="screening of the new values of m (specification 010)")
+    p.add_argument("--calibration", default="results/pilot/w2_calibracao.json")
+    p.add_argument("--out", required=True)
+    p.add_argument("--order-seed", type=int, required=True)
+    for name in ("frontier-plan", "frontier-report"):
+        p = sub.add_parser(name, help=f"{name.split('-')[1]} of the complementary pilot (specification 010, 10.7)")
+        p.add_argument("--pilot-campaign", default="results/campaigns/pilot-confronto")
+        p.add_argument("--prior", nargs="*", default=["results/campaigns/nucleos", "results/campaigns/metodos",
+                                                      "results/campaigns/final", "results/campaigns/verdade"])
+        if name == "frontier-plan":
+            p.add_argument("--pilot-queries", default="results/pilot/queries.jsonl")
+            p.add_argument("--frontier-queries", default="results/fronteira/queries.jsonl")
+            p.add_argument("--registry", default="results/fronteira/queries_medidas.jsonl")
+            p.add_argument("--out", required=True)
+            p.add_argument("--order-seed", type=int, required=True)
+            p.add_argument("--budget", type=float, default=600.0)
+        else:
+            p.add_argument("--campaign", required=True)
+            p.add_argument("--out", default="results/fronteira/relatorio_fronteira.md")
+    p = sub.add_parser("final-screen-plan", help="screening of the twelve evaluation datasets (dense grid)")
+    p.add_argument("--calibration", default="results/pilot/w2_calibracao.json")
+    p.add_argument("--out", required=True)
+    p.add_argument("--order-seed", type=int, required=True)
+    p = sub.add_parser("final-plan", help="main block of the final evaluation")
+    p.add_argument("--queries", default="results/avaliacao/queries.jsonl")
+    p.add_argument("--frontier-campaign", default="results/campaigns/fronteira")
+    p.add_argument("--registry", default="results/avaliacao/queries_principal.jsonl")
+    p.add_argument("--start", required=True, help="expected date of the first timed run (YYYY-MM-DD)")
+    p.add_argument("--out", required=True)
+    p.add_argument("--order-seed", type=int, required=True)
+    p.add_argument("--budget", type=float, default=600.0)
+    p = sub.add_parser("final-report", help="report of the final evaluation (Sections 9 and 11)")
+    p.add_argument("--campaign", default="results/campaigns/avaliacao")
+    p.add_argument("--out-dir", default="results/avaliacao/relatorio")
+    p.add_argument("--cutoff", default=None, help="cut-off date of the analysis (YYYY-MM-DD)")
+    p.add_argument("--reps", type=int, default=1000)
+    p = sub.add_parser("reference-diagnostic-plan", help="diagnostic of the reference P3, P3+, M-max (Section 10.9)")
+    p.add_argument("--queries", default="results/fronteira/queries_medidas.jsonl")
+    p.add_argument("--out", required=True)
+    p.add_argument("--order-seed", type=int, required=True)
+    p.add_argument("--budget", type=float, default=600.0)
+    p.add_argument("--methods", default=None, help="subset of P3,P3+,M-max (default: all three)")
+    p.add_argument("--bases", default=None, help="subset of german,taiwan (default: both)")
+    p = sub.add_parser("reference-diagnostic-report", help="report of the diagnostic of the reference")
+    p.add_argument("--campaign", default="results/campaigns/diagnostico-referencia")
+    p.add_argument("--out", default="results/fronteira/diagnostico_referencia.md")
+    p = sub.add_parser("restriction-check", help="test 33 (e): integer rule against the recorded D-sub-R runs")
+    p.add_argument("--campaign", default="results/campaigns/fronteira")
+    p = sub.add_parser("pilot-report", help="coverage, reference, conflicts, cost and gates of the pilot")
+    p.add_argument("--campaign", required=True)
+    p.add_argument("--queries", default="results/pilot/queries.jsonl")
+    p.add_argument("--out", default="results/pilot/relatorio_confronto")
+    p = sub.add_parser("pilot-registry", help="write the pilot query registry from the screening campaign")
+    p.add_argument("--campaign", required=True)
+    p.add_argument("--out", default="results/pilot/queries.jsonl")
     args = parser.parse_args(argv)
     return {"env": cmd_env, "smoke": cmd_smoke, "check-matrices": cmd_check_matrices,
             "check-reference": cmd_check_reference, "instance": cmd_instance,
@@ -731,7 +1533,17 @@ def main(argv: list[str] | None = None) -> int:
             "gurobi-probe": cmd_gurobi_probe, "campaign-plan": cmd_campaign_plan, "worker": cmd_worker,
             "campaign-collect": cmd_campaign_collect, "noise-plan": cmd_noise_plan,
             "noise-report": cmd_noise_report, "pools-data": cmd_pools_data, "pools-cell": cmd_pools_cell,
-            "pools-gate": cmd_pools_gate, "pools-plan": cmd_pools_plan}[args.command](args)
+            "pools-gate": cmd_pools_gate, "pools-plan": cmd_pools_plan, "pilot-calibrate": cmd_pilot_calibrate,
+            "pilot-screen-plan": cmd_pilot_screen_plan, "pilot-registry": cmd_pilot_registry,
+            "pilot-report": cmd_pilot_report, "study-select": cmd_study_select, "study-plan": cmd_study_plan,
+            "study-report": cmd_study_report, "cores-plan": cmd_cores_plan,
+            "cores-report": cmd_cores_report, "methods-plan": cmd_methods_plan,
+            "methods-report": cmd_methods_report, "truth-plan": cmd_truth_plan,
+            "truth-report": cmd_truth_report, "frontier-screen-plan": cmd_frontier_screen_plan,
+            "frontier-plan": cmd_frontier_plan, "frontier-report": cmd_frontier_report,
+            "final-screen-plan": cmd_final_screen_plan, "final-plan": cmd_final_plan,
+            "final-report": cmd_final_report, "reference-diagnostic-plan": cmd_reference_diagnostic_plan,
+            "reference-diagnostic-report": cmd_reference_diagnostic_report, "restriction-check": cmd_restriction_check}[args.command](args)
 
 
 if __name__ == "__main__":

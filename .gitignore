@@ -17,3 +17,5 @@ dist/
 .DS_Store
 # pools are rebuilt by code (python -m opf pools-cell); their SHA-256 go to data/pools_manifest.json
 data/pools/
+# external scaling package (zip delivered outside the repository; SHA-256 recorded in every record)
+data/external/

@@ -5,6 +5,8 @@ Gurobi tests run in the gurobi image with the size-limited license, which these
 sizes respect; CP-SAT tests run in both images.
 """
 
+import os
+
 import numpy as np
 import pytest
 
@@ -116,3 +118,54 @@ def test_session_waits_while_the_license_is_busy(monkeypatch):
     calls["n"] = -100
     with pytest.raises(baselines.LicenseUnavailable):
         baselines.GurobiSession(wait_s=0, retry_s=60)
+
+
+def test_17_m_max_stop_reason_matches_the_verdict(session):
+    """PO-D44: the M-max stops by BestObjStop exactly on the GO and by
+    BestBdStop exactly on the NO-GO."""
+    for prof in instances(175, 20):
+        u = enumerate_all(prof).optimum.value
+        for K, expected, stop in ((u - 1, "GO", "BestObjStop"), (u, "NO-GO", "BestBdStop")):
+            r = check("M-max", prof, K, expected, session)
+            assert r.extra["diagnostico"]["motivo_parada"] == stop, (K, r.extra["diagnostico"])
+
+
+@pytest.mark.parametrize("method", ["P3", "P3+", "M-max"])
+def test_17_diagnostic_capture_changes_neither_verdict_nor_nodes(method, session, tmp_path):
+    for prof in instances(176, 8):
+        u = enumerate_all(prof).optimum.value
+        for K in (u - 1, u):
+            baselines.DIAG_DIR = None
+            a = baselines.solve(method, prof, K, None, seed=0, session=session)
+            baselines.DIAG_DIR = str(tmp_path)
+            try:
+                b = baselines.solve(method, prof, K, None, seed=0, session=session)
+            finally:
+                baselines.DIAG_DIR = None
+            assert (a.verdict, a.nodes) == (b.verdict, b.nodes), (method, K)
+            d = b.extra["diagnostico"]
+            assert d["log"] and os.path.exists(d["log"]) and "motivo_parada" in d and "linhas" in d
+
+
+def test_p3plus_separates_at_the_root_always(session):
+    """Section 8.4 ("at the root always"; PO-D47): the root round runs in every
+    P3+ run, finds covers on some instances, stops by itself, and the verdict
+    stays that of the enumeration."""
+    with_cuts = 0
+    for prof in instances(177, 30):
+        u = enumerate_all(prof).optimum.value
+        for K, expected in ((u - 1, "GO"), (u, "NO-GO")):
+            r = check("P3+", prof, K, expected, session)
+            e = r.extra
+            assert e["rodadas_raiz"] >= 1 and e["parada_raiz"] in ("sem_cortes", "relaxacao_inviavel")
+            with_cuts += e["cortes_raiz"] > 0
+            p3 = baselines.solve("P3", prof, K, None, seed=0, session=session)
+            assert p3.extra["rodadas_raiz"] == 0
+    assert with_cuts > 0
+
+
+def test_p3plus_root_round_respects_its_share_of_the_budget(session):
+    prof = instances(178, 3)[0]
+    u = enumerate_all(prof).optimum.value
+    r = baselines.solve("P3+", prof, u, None, seed=0, session=session, budget=30.0)
+    assert r.verdict == "NO-GO" and r.extra["t_raiz_p3plus_s"] <= 0.1 * 30.0 + 1.0

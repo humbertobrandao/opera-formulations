@@ -67,7 +67,7 @@ def warm_up() -> float:
     """Load every compiled routine of the D-sub on a fixed toy instance."""
     t = time.perf_counter()
     prof = profiles_from_weights(np.array([[6, 6], [10, 2], [2, 10]]), np.array([1, -1, -1]))
-    for cfg in (dsub.DsubConfig("BR1"), dsub.DsubConfig("BR0", False)):
+    for cfg in (dsub.DsubConfig("BR1"), dsub.DsubConfig("BR0", False), dsub.DsubConfig("BR0", engine="sparse")):
         dsub.run(prof, 0, None, cfg)
     return time.perf_counter() - t
 
@@ -122,6 +122,7 @@ def timed_dsub(prof, query: dict, instance_path: str, queries_path: str, hash_co
            "orcamento_s": budget, "nos": res.nodes, "folhas_exato": res.leaves["exato"],
            "folhas_int": res.leaves["int"], "folhas_par": res.leaves["par"],
            "folhas_por_profundidade": {str(k): v for k, v in sorted(res.leaves_by_depth.items())},
+           "positivos_mantidos": res.positives_kept,
            "aumentos_preservados": res.augments_kept, "aumentos_sondagem": res.augments_probe,
            "buscas_residuais": res.residual_searches, "incumbente": res.incumbent,
            "regra_GO": None if res.rule is None else {"x": list(res.rule.x), "t": res.rule.t, "V": res.rule.value},
@@ -172,7 +173,8 @@ def timed_solver(method: str, prof, query: dict, hash_consultas: str, seed: int,
            "start_passado": r.start_passed, "start_aceito": r.start_accepted,
            "regra_GO": None if r.rule is None else {"x": list(r.rule.x), "t": r.rule.t, "V": r.rule.value},
            "t_separacao_s": r.extra.get("t_separacao_s"), "chamadas_separacao": r.extra.get("chamadas_separacao"),
-           "extra": r.extra, "versao_solver": version, "data_hora": stamp,
+           "extra": {k: v for k, v in r.extra.items() if k != "diagnostico"}, "diagnostico": r.extra.get("diagnostico"),
+           "versao_solver": version, "data_hora": stamp,
            "memoria_pico_mb": resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024.0}
     rec.update(provenance())
     return rec

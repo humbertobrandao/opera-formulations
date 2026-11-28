@@ -54,16 +54,50 @@ class DsubConfig:
     branching: str = "BR1"            # "BR1" or "BR0"
     pair_pruning: bool = True         # False: ablation without regional pair pruning
     candidates: int = 4               # candidate columns of BR1
+    engine: str = "dense"             # "dense" (pair matrix) or "sparse" (opf.dsub_sparse)
+    restrict: float = 0.0             # D-sub-R: keep the positives of lowest mean score whose
+                                      # capacity reaches restrict * tau (integer test); 0 keeps all
 
     def __post_init__(self):
         if self.branching not in ("BR1", "BR0"):
             raise ValueError("branching must be BR1 or BR0")
+        if self.engine not in ("dense", "sparse"):
+            raise ValueError("engine must be dense or sparse")
+        if self.engine == "sparse" and (self.branching != "BR0" or not self.pair_pruning):
+            raise ValueError("the sparse engine uses BR0 with pair pruning")
         if not self.pair_pruning and self.branching != "BR0":
             raise ValueError("the ablation without regional pair pruning uses BR0")
+        if self.restrict and (self.restrict < 1.0 or self.engine != "dense"):
+            raise ValueError("the restriction of positives needs restrict >= 1 and the dense engine")
 
     @property
     def name(self) -> str:
-        return f"{self.branching}" + ("" if self.pair_pruning else "-sem-poda-par")
+        return (f"{self.branching}" + ("" if self.pair_pruning else "-sem-poda-par")
+                + ("-sparse" if self.engine == "sparse" else "")
+                + (f"-R{self.restrict:g}" if self.restrict else ""))
+
+
+def restricted_positives(prof: Profiles, K: int, factor) -> np.ndarray:
+    """Positive profiles of lowest mean score (ties by canonical index) whose
+    capacity sum(w_p) first reaches factor * tau, tau = H - K (specification
+    011, Section 5.7). The comparison is made in integers: with factor = a / b
+    in lowest terms (1.4 = 7 / 5), a capacity c reaches it when b c >= a tau.
+    Every positive is kept when their whole capacity stays below (total rule)."""
+    from fractions import Fraction
+    fr = Fraction(str(factor)) if not isinstance(factor, Fraction) else factor
+    a, b = fr.numerator, fr.denominator
+    pos = prof.positive
+    tau = int(prof.h_free) - int(K)
+    if pos.size == 0:
+        return pos
+    order = pos[np.lexsort((pos, prof.A[pos].sum(axis=1)))]
+    cum = np.cumsum(prof.w[order].astype(np.int64))
+    if a * max(tau, 0) >= 2 ** 62 or b * int(cum[-1]) >= 2 ** 62:
+        raise OverflowError("estouro_inteiro: the integer test of the restriction of positives exceeds 2^62")
+    need = a * tau
+    hit = np.flatnonzero(b * cum >= need)
+    k = int(hit[0]) + 1 if hit.size else order.size
+    return np.sort(order[:k])
 
 
 @dataclass
@@ -83,6 +117,7 @@ class DsubResult:
     certificate_bytes: int = 0
     pairs_bytes: int = 0
     incumbent: int = -1
+    positives_kept: int = -1              # positive profiles in the pair matrix (D-sub-R)
 
 
 class _Found(Exception):
@@ -151,6 +186,10 @@ def run(prof: Profiles, K: int, witness: Rule | None, config: DsubConfig = DsubC
         time_limit: float | None = None, certificate: str | None = None, query_id: str = "",
         hash_instancia: str = "", certificate_cap: int = DEFAULT_CERTIFICATE_CAP) -> DsubResult:
     """Decide the query on prof. The time limit counts preparation and search."""
+    if config.engine == "sparse":
+        from . import dsub_sparse
+        return dsub_sparse.run(prof, K, witness, time_limit=time_limit, certificate=certificate,
+                               query_id=query_id, hash_instancia=hash_instancia)
     clock = time.perf_counter()
     deadline = None if time_limit is None else clock + time_limit
     res = DsubResult("INCONCLUSIVO")
@@ -159,7 +198,9 @@ def run(prof: Profiles, K: int, witness: Rule | None, config: DsubConfig = DsubC
     h_free = prof.h_free
     tau = h_free - K
     # ---- preparation ----------------------------------------------------------
-    st = PairState(prof, track_sigma=True)
+    keep = restricted_positives(prof, K, config.restrict) if config.restrict and tau > 0 else None
+    st = PairState(prof, track_sigma=True, positives=keep)
+    res.positives_kept = int(st.pos_index.size)
     P, Q = st.Mmax.shape
     inc_value, inc_x = (-1, None) if witness is None else (witness.value, np.array(witness.x, dtype=np.int64))
     if witness is not None and witness.value >= K + 1:
