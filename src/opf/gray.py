@@ -24,7 +24,7 @@ from .evaluate import Rule, evaluate, utility
 from .instance import Profiles
 
 CHUNK = 1 << 15
-MAX_M = 40
+MAX_M = 62                      # projections of 2^m are made in floating point; see enumerate_gray
 
 
 @dataclass
@@ -106,8 +106,10 @@ def enumerate_gray(prof: Profiles, K: int | None = None, time_limit: float | Non
     """Enumerate the 2^m selections (or until F >= K + 1, the time limit or
     max_selections). The rule returned is re-evaluated by opf.evaluate."""
     m = prof.m
-    if m > MAX_M:
-        raise ValueError(f"E0-G is limited to m <= {MAX_M}; got m = {m}")
+    # Gray indices run in 64-bit integers inside the compiled loop. For m > 62
+    # only the first 62 columns are ever flipped and the count of visited
+    # selections stays below 2^m (a Python integer), so the enumeration can
+    # never be declared complete: it ends by time, never with a false NO-GO.
     t0 = time.perf_counter()
     A = np.ascontiguousarray(prof.A, dtype=np.int64)
     AT = np.ascontiguousarray(A.T)
@@ -120,8 +122,8 @@ def enumerate_gray(prof: Profiles, K: int | None = None, time_limit: float | Non
     best = np.array([max(0, int(w.sum())), 0], dtype=np.int64)      # the empty selection (index 0)
     lo_hi = np.array([0, 0], dtype=np.int64)
     target = np.int64(K + 1) if K is not None else np.int64(np.iinfo(np.int64).max)
-    total = 1 << m
-    limit = total if max_selections is None else min(total, max_selections)
+    total = 1 << m                                    # Python integer: exact for any m
+    limit = min(total, 1 << 62) if max_selections is None else min(total, max_selections, 1 << 62)
     hit = 0 if best[0] >= target else -1
     done = 1
     while hit < 0 and done < limit:

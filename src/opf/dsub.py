@@ -56,7 +56,7 @@ class DsubConfig:
     candidates: int = 4               # candidate columns of BR1
     engine: str = "dense"             # "dense" (pair matrix) or "sparse" (opf.dsub_sparse)
     restrict: float = 0.0             # D-sub-R: keep the positives of lowest mean score whose
-                                      # capacity reaches restrict * tau; 0 keeps all of them
+                                      # capacity reaches restrict * tau (integer test); 0 keeps all
 
     def __post_init__(self):
         if self.branching not in ("BR1", "BR0"):
@@ -77,17 +77,27 @@ class DsubConfig:
                 + (f"-R{self.restrict:g}" if self.restrict else ""))
 
 
-def restricted_positives(prof: Profiles, K: int, factor: float) -> np.ndarray:
+def restricted_positives(prof: Profiles, K: int, factor) -> np.ndarray:
     """Positive profiles of lowest mean score (ties by canonical index) whose
     capacity sum(w_p) first reaches factor * tau, tau = H - K (specification
-    010, Section 5.7). Every positive when the capacity never reaches it."""
+    011, Section 5.7). The comparison is made in integers: with factor = a / b
+    in lowest terms (1.4 = 7 / 5), a capacity c reaches it when b c >= a tau.
+    Every positive is kept when their whole capacity stays below (total rule)."""
+    from fractions import Fraction
+    fr = Fraction(str(factor)) if not isinstance(factor, Fraction) else factor
+    a, b = fr.numerator, fr.denominator
     pos = prof.positive
-    tau = prof.h_free - K
+    tau = int(prof.h_free) - int(K)
+    if pos.size == 0:
+        return pos
     order = pos[np.lexsort((pos, prof.A[pos].sum(axis=1)))]
-    cum = np.cumsum(prof.w[order])
-    need = factor * tau
-    k = int(np.searchsorted(cum, need, side="left")) + 1 if cum.size and cum[-1] >= need else order.size
-    return np.sort(order[:min(k, order.size)])
+    cum = np.cumsum(prof.w[order].astype(np.int64))
+    if a * max(tau, 0) >= 2 ** 62 or b * int(cum[-1]) >= 2 ** 62:
+        raise OverflowError("estouro_inteiro: the integer test of the restriction of positives exceeds 2^62")
+    need = a * tau
+    hit = np.flatnonzero(b * cum >= need)
+    k = int(hit[0]) + 1 if hit.size else order.size
+    return np.sort(order[:k])
 
 
 @dataclass

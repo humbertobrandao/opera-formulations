@@ -444,6 +444,11 @@ def solve_p3(session, prof: Profiles, K: int, witness, seed: int = 0, budget: fl
     res.t_busca_s = time.perf_counter() - t1
     res.status = str(model.Status)
     res.nodes = float(model.NodeCount)
+    from .baselines import diagnostics
+    res.extra["diagnostico"] = diagnostics(model, {"pares_iniciais": int(gp_.size),
+                                                   "motivo_parada": {2: "OPTIMAL", 3: "INFEASIBLE", 9: "TIME_LIMIT",
+                                                                     10: "SOLUTION_LIMIT"}.get(int(model.Status),
+                                                                                               str(model.Status))})
     res.extra.update({"t_separacao_s": stats["t"], "chamadas_separacao": stats["calls"],
                       "cortes_preguicosos": stats["lazy"], "cortes_usuario": stats["user"],
                       "rodadas_fracionarias": stats["rounds_frac"], "pares_iniciais": int(gp_.size),

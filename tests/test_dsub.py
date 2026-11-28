@@ -264,3 +264,11 @@ def test_sparse_engine_separates_new_arcs_inside_subcubes():
         assert r.verdict == "NO-GO"
         arcs += r.separated_arcs
     assert arcs > 0
+
+
+def test_8_doubled_example_d_sub_part(tmp_path):
+    A = np.array([[1, 0, 0], [0, 1, 1], [0, 1, 0], [0, 0, 1], [1, 1, 1]])
+    prof = profiles_from_weights(A, np.array([2, 2, -2, -2, -2]))
+    assert enumerate_all(prof).optimum.value == 0 and h_par(PairState(prof))[0] == 2
+    r, status, _ = prove(prof, 1, str(tmp_path))
+    assert r.verdict == "NO-GO" and status == "VALIDO"

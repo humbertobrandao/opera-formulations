@@ -993,6 +993,141 @@ def cmd_frontier_report(args) -> int:
     return 0
 
 
+def cmd_final_screen_plan(args) -> int:
+    from . import campaign, final_plan, pilot
+    with open(args.calibration, encoding="utf-8") as fh:
+        cal = json.load(fh)
+    calibrated = {int(m): int(v["orcamento_W2"]) for m, v in cal["por_m"].items()}
+    budgets = {m: pilot.w2_budget(m, calibrated) for m in pilot.GRID_MS}
+    jobs = [campaign.job("SCREEN", pilot.label(c), 0, 0.0, extra={"celula": c, "orcamento_W2": budgets[c["m"]]})
+            for c in final_plan.cells()]
+    campaign.write_plan(args.out, None, ".", jobs, args.order_seed,
+                        meta={"tipo": "triagem_avaliacao", "orcamentos_W2": {str(k): v for k, v in budgets.items()}})
+    say("final-screen-plan", f"{len(jobs)} cell(s) of {len(final_plan.EVALUATION)} evaluation datasets written to "
+                             f"{args.out}; W2 budgets {budgets}")
+    return 0
+
+
+def cmd_final_plan(args) -> int:
+    from . import campaign, final_plan
+    from .registry import read_jsonl
+    tag = "final-plan"
+    evalq = read_jsonl(args.queries)
+    front = campaign.Campaign(args.frontier_campaign)
+    ctrl_ids = front.info.get("controles") or []
+    devq = {q["query_id"]: q for q in read_jsonl(front.info["consultas"])}
+    truth = {}
+    for r in front.collect():
+        if r.get("verdade_esperada"):
+            truth[r["query_id"]] = r["verdade_esperada"]
+    ctrl = [devq[i] for i in ctrl_ids if i in devq and i in truth]
+    if len(ctrl) != len(ctrl_ids) or not ctrl:
+        say(tag, "FAIL the controls of the frontier pilot were not found")
+        return 1
+    qs = {q["query_id"]: q for q in evalq}
+    for q in ctrl:
+        qs.setdefault(q["query_id"], q)
+    text = "".join(json.dumps(qs[k], sort_keys=True, ensure_ascii=True) + "\n" for k in sorted(qs))
+    if os.path.exists(args.registry):
+        if open(args.registry, encoding="utf-8").read() != text:
+            say(tag, f"FAIL {args.registry} exists with other content; it is never overwritten")
+            return 1
+    else:
+        os.makedirs(os.path.dirname(args.registry) or ".", exist_ok=True)
+        with open(args.registry, "w", encoding="utf-8") as fh:
+            fh.write(text)
+    first, measured = final_plan.main_jobs(evalq, ctrl, truth, args.budget, args.order_seed)
+    proj = final_plan.projection(len(measured), sum(j["metodo"] == "M-max" for j in measured), args.start,
+                                 args.budget)
+    campaign.write_plan(args.out, args.registry, ".", measured, args.order_seed, first=first,
+                        meta={"tipo": "avaliacao_principal", "controles": ctrl_ids,
+                              "metodos": list(final_plan.MAIN), "fases": {"1": list(final_plan.PHASE_A),
+                                                                          "2": list(final_plan.PHASE_B)},
+                              "semente_repeticao": args.order_seed, "semente_repeticao_solucionadores": 1,
+                              "projecao_contingencia": proj})
+    by_base = {}
+    for q in evalq:
+        if q["classe_inicial"] == "aberta":
+            by_base[q["base"]] = by_base.get(q["base"], 0) + 1
+    rep = sum(j.get("bloco") == "repeticao" for j in measured)
+    fa = sum(j["fase"] == 1 for j in measured)
+    say(tag, f"open queries by dataset {dict(sorted(by_base.items()))}")
+    say(tag, f"{len(first)} control job(s); phase A (core) {fa} job(s); phase B {len(measured) - fa} job(s); "
+             f"{rep} of them are repetitions; written to {args.out}")
+    say(tag, f"ceiling of the main block {len(measured) * args.budget / 3600:.0f} h of slot "
+             f"({len(measured) * args.budget / 6 / 86400:.1f} days on 6 slots)")
+    say(tag, "contingency projection (Section 12): " + json.dumps(proj))
+    if not proj["cabe"] or proj["cortes"]:
+        say(tag, "the projection asks for cuts: send it to Humberto before launching")
+    return 0
+
+
+def cmd_final_report(args) -> int:
+    from . import campaign, final_report
+    camp = campaign.Campaign(args.campaign)
+    text = final_report.report(camp.info["consultas"], camp.collect(), args.out_dir, args.cutoff, reps=args.reps)
+    if camp.stopped():
+        text = f"**Campaign stopped by a control:** {camp.stopped()}\n\n" + text
+    with open(os.path.join(args.out_dir, "relatorio_final.md"), "w", encoding="utf-8") as fh:
+        fh.write(text)
+    print(text)
+    return 0
+
+
+def cmd_reference_diagnostic_plan(args) -> int:
+    from . import campaign, final_plan
+    from .registry import read_jsonl
+    tag = "reference-diagnostic-plan"
+    qs = final_plan.reference_queries(read_jsonl(args.queries))
+    if len(qs) != 12:
+        say(tag, f"FAIL {len(qs)} open development queries found; Section 10.9 expects 12")
+        return 1
+    jobs = [campaign.job(m, q["query_id"], 0, args.budget, extra={"bloco": "diagnostico_referencia"})
+            for q in qs for m in final_plan.SOLVERS]
+    campaign.write_plan(args.out, args.queries, ".", jobs, args.order_seed,
+                        meta={"tipo": "diagnostico_referencia", "diagnostico": final_plan.REFERENCE_DIAG})
+    say(tag, f"{len(qs)} queries, {len(jobs)} job(s) of {', '.join(final_plan.SOLVERS)} written to {args.out}")
+    return 0
+
+
+def cmd_reference_diagnostic_report(args) -> int:
+    from . import campaign, final_plan
+    from .registry import read_jsonl
+    camp = campaign.Campaign(args.campaign)
+    Q = {q["query_id"]: q for q in read_jsonl(camp.info["consultas"])}
+    text = final_plan.reference_report(Q, camp.collect())
+    os.makedirs(os.path.dirname(args.out) or ".", exist_ok=True)
+    with open(args.out, "w", encoding="utf-8") as fh:
+        fh.write(text)
+    print(text)
+    return 0
+
+
+def cmd_restriction_check(args) -> int:
+    """Test 33 (e): positives kept by the integer rule against the D-sub-R records."""
+    from . import campaign, dsub
+    from .registry import read_jsonl
+    tag = "restriction-check"
+    camp = campaign.Campaign(args.campaign)
+    Q = {q["query_id"]: q for q in read_jsonl(camp.info["consultas"])}
+    cache = campaign.InstanceCache(camp, Q)
+    seen = bad = 0
+    for r in camp.collect():
+        if r.get("configuracao") != "D-sub-R" and r.get("metodo") != "D-sub-R":
+            continue
+        if r.get("positivos_mantidos") in (None, -1):
+            continue
+        prof = cache.get(r["query_id"])
+        K = int(Q[r["query_id"]]["K"])
+        kept = len(dsub.restricted_positives(prof, K, 1.4)) if prof.h_free - K > 0 else prof.positive.size
+        seen += 1
+        if kept != int(r["positivos_mantidos"]):
+            bad += 1
+            say(tag, f"DIFFERS {Q[r['query_id']]['rotulos'][0]}: integer rule {kept}, recorded {r['positivos_mantidos']}")
+    say(tag, f"{'PASS' if seen and not bad else 'FAIL'} {seen} D-sub-R record(s) checked, {bad} difference(s)")
+    return 0 if seen and not bad else 1
+
+
 def cmd_methods_report(args) -> int:
     from . import campaign, methods, study
     from .registry import read_jsonl
@@ -1348,6 +1483,33 @@ def main(argv: list[str] | None = None) -> int:
         else:
             p.add_argument("--campaign", required=True)
             p.add_argument("--out", default="results/fronteira/relatorio_fronteira.md")
+    p = sub.add_parser("final-screen-plan", help="screening of the twelve evaluation datasets (dense grid)")
+    p.add_argument("--calibration", default="results/pilot/w2_calibracao.json")
+    p.add_argument("--out", required=True)
+    p.add_argument("--order-seed", type=int, required=True)
+    p = sub.add_parser("final-plan", help="main block of the final evaluation")
+    p.add_argument("--queries", default="results/avaliacao/queries.jsonl")
+    p.add_argument("--frontier-campaign", default="results/campaigns/fronteira")
+    p.add_argument("--registry", default="results/avaliacao/queries_principal.jsonl")
+    p.add_argument("--start", required=True, help="expected date of the first timed run (YYYY-MM-DD)")
+    p.add_argument("--out", required=True)
+    p.add_argument("--order-seed", type=int, required=True)
+    p.add_argument("--budget", type=float, default=600.0)
+    p = sub.add_parser("final-report", help="report of the final evaluation (Sections 9 and 11)")
+    p.add_argument("--campaign", default="results/campaigns/avaliacao")
+    p.add_argument("--out-dir", default="results/avaliacao/relatorio")
+    p.add_argument("--cutoff", default=None, help="cut-off date of the analysis (YYYY-MM-DD)")
+    p.add_argument("--reps", type=int, default=1000)
+    p = sub.add_parser("reference-diagnostic-plan", help="diagnostic of the reference P3, P3+, M-max (Section 10.9)")
+    p.add_argument("--queries", default="results/fronteira/queries_medidas.jsonl")
+    p.add_argument("--out", required=True)
+    p.add_argument("--order-seed", type=int, required=True)
+    p.add_argument("--budget", type=float, default=600.0)
+    p = sub.add_parser("reference-diagnostic-report", help="report of the diagnostic of the reference")
+    p.add_argument("--campaign", default="results/campaigns/diagnostico-referencia")
+    p.add_argument("--out", default="results/fronteira/diagnostico_referencia.md")
+    p = sub.add_parser("restriction-check", help="test 33 (e): integer rule against the recorded D-sub-R runs")
+    p.add_argument("--campaign", default="results/campaigns/fronteira")
     p = sub.add_parser("pilot-report", help="coverage, reference, conflicts, cost and gates of the pilot")
     p.add_argument("--campaign", required=True)
     p.add_argument("--queries", default="results/pilot/queries.jsonl")
@@ -1370,7 +1532,10 @@ def main(argv: list[str] | None = None) -> int:
             "cores-report": cmd_cores_report, "methods-plan": cmd_methods_plan,
             "methods-report": cmd_methods_report, "truth-plan": cmd_truth_plan,
             "truth-report": cmd_truth_report, "frontier-screen-plan": cmd_frontier_screen_plan,
-            "frontier-plan": cmd_frontier_plan, "frontier-report": cmd_frontier_report}[args.command](args)
+            "frontier-plan": cmd_frontier_plan, "frontier-report": cmd_frontier_report,
+            "final-screen-plan": cmd_final_screen_plan, "final-plan": cmd_final_plan,
+            "final-report": cmd_final_report, "reference-diagnostic-plan": cmd_reference_diagnostic_plan,
+            "reference-diagnostic-report": cmd_reference_diagnostic_report, "restriction-check": cmd_restriction_check}[args.command](args)
 
 
 if __name__ == "__main__":

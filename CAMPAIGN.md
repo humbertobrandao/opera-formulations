@@ -1,0 +1,65 @@
+# CAMPAIGN.md: frozen settings of the final evaluation
+
+Specification 010 (`plano_experimentos_010.md`) with the revision of 27/11/2026. Frozen on 27/11/2026, before any run on the evaluation datasets. Any deviation is appended at the end, with its reason.
+
+## Code and images
+
+- Branch `infra-frontier`; the commit is the one of the merge that carries this file (recorded in every run as `commit`).
+- Images `opera-formulations:highs` and `opera-formulations:gurobi` built from that commit; the image id is recorded in every run.
+
+## Datasets
+
+- Development (pilot and frontier pilot; not in the test): German, Taiwan.
+- Evaluation (one run each): Australian, Polish, Bank Marketing, Adult, Spambase, MAGIC, APS, Online Shoppers, Phishing, Telco Churn, HTRU2, Nomao. Expensive error: FP for Spambase, MAGIC and Nomao; FN for the others (decision PO-D36).
+
+## Grid and queries
+
+- Representations B, P, R; m in {20, 22, 24, 26, 28, 30, 32, 50, 100} (the first m trees of the nested pool); rho in {1, 5, 20}; cell seeds 0, 1, 2: 243 cells per dataset.
+- Query: reference h0, margin 1/100, D = 1000.
+- W2 budget in evaluations of F: 126,270 (m = 20), 117,415 (m = 50), 109,050 (m = 100), calibrated in the pilot; linear interpolation in m for the other values (specification 010, Section 3.4).
+
+## Methods of the main block (600 s each, one seed)
+
+| Code | Role | Settings |
+|---|---|---|
+| D-sub-R | Method (confirmatory test) | BR0 branching; positives of lowest mean score whose capacity reaches 1.4 tau; verified proof inside the 600 s |
+| P3 | Reference (chosen in the pilot by the rule of Section 8.5) | Gurobi 14.0.0, one thread |
+| P3+ | Mandatory candidate | Fractional separation up to 2,047 nodes |
+| M-max | Candidate | Gurobi 14.0.0, BestObjStop K + 1, BestBdStop K + 1/2 |
+| E0-G | Exact baseline, descriptive | Gray-code enumeration, m <= 32 |
+| PORT | Selector, descriptive | Probe with 32 dives and a 4,096-selection E0-G sample; the engine of the smaller estimate runs with the time left |
+
+One seed per solver (revision of 27/11/2026, in place of three).
+
+## Order and controls
+
+- Controls first: the three development controls of the frontier pilot (two NO-GO, one GO), with E0-G, D-sub-R and PORT; a failed control writes STOP and the campaign ends.
+- Order of the main jobs drawn with the seed given to `final-plan` (recorded in campaign.json); the same seed draws the 5% repetition sample.
+- Six timed slots on the performance cores, at most two Gurobi sessions per license; probes and screening on the efficiency cores.
+
+## Cut order, if the calendar does not fit before the licenses expire
+
+Replaced by the contingency rule of the addendum below (PO-D44): no value of m leaves the main block.
+
+## Addendum of 27/11/2026 (specification 011 revised after the external review, PO-D44, approved in PO-D45)
+
+1. **Two phases.** Phase A, the confirmatory core: D-sub-R and P3 on every open query, every m, every dataset; never cut; it ends before phase B starts (the workers hold phase B until every phase A job is done). Phase B: E0-G (m <= 32), PORT, P3+, M-max. The order is drawn inside each phase; 5% of each phase is repeated inside the same phase, the solvers with seed 1. A repetition never replaces the original result; the PORT engine is recorded in both runs.
+2. **Contingency rule.** The trigger is evaluated once, by `final-plan --start`, before the first timed run, from planned runs only: every planned run of the main block times 600 s (counted whole, a conservative reading of "the planned runs of the blocks that depend on Gurobi"), plus the ceilings of the other Gurobi blocks (development 186 h, mechanism 132 h, scale 48 h, heterogeneous pool 36 h, sensitivity 180 h, supplement 108 h), over 6 slots, plus 3 days, against 10/02/2027. Whole blocks are cut in the order supplement, sensitivity, scale, heterogeneous pool, development, M-max of the main block; beyond that the case goes back to Humberto. The truth pass uses no timed slot and leaves first if the efficiency cores cannot finish it. A run not programmed has no result: it is not INCONCLUSIVO, gets no 600 s and enters no coverage.
+3. **Outcome and counting rules (Sections 9.2 and 9.3, `opf.analysis`).** A NO-GO counts when T- <= 600 s, with a valid verifier for the D-sub; a GO counts when T_any <= 600 s with a checked rule; the field `veredito` alone is never read. Every count, exclusivity and union is by distinct query_id; inside a stratum a query weighs the number of its labels (cells) in the stratum. Each report records the SHA-256 of `queries.jsonl` and of `truth_events.jsonl` and the cut-off date. A NO-GO only reported by a solver gives no truth event.
+4. **Estimand of the confirmatory test.** Per dataset, the paired effect 1/2 sum over P and R of (C_D-sub-R - C_P3) of NO-GO coverage within 600 s; the signed-rank test reads the symmetry of these effects around zero over the panel of twelve datasets chosen by criteria; it is neither a test of the mean nor a count of wins. Ineligible datasets are reported with the reason.
+5. **Proof time against m (Section 11.10).** Fixed-effect slope of log2 T- on m (families: dataset, representation, rho, cell seed), right-censored at 600 s, by maximum likelihood, on the open P and R queries whose truth is NO-GO at the cut-off (end of the main block, the repetition, the ablations and the truth pass); the decided-only slope and the sensitivity with the unknown-truth queries beside it. Interval by resampling paired blocks (dataset, rho, cell seed: both representations and every m), only with six blocks or more; descriptive only when more than a third of the queries has unknown truth.
+6. **Frontier.** Per method and group (dataset, representation, rho), on the levels where the method was programmed: first level with a failure, frontier, levels without open queries; "below" for a failure at the first eligible level; "complete coverage up to the last level" when nothing fails.
+7. **Truth pass.** E0-G without the 600 s limit, outside the clock, on the efficiency cores, in increasing m, on the P and R queries with m <= 28 that nobody decided (also for the development block).
+8. **W2 above m = 100.** The budget of m = 100, 109,050 evaluations, without extrapolation.
+9. **Restriction of positives.** Integer test 5 c >= 7 tau (1.4 = 7/5); total rule: every positive is kept when their capacity stays below. The commit 49a5806 compared in floating point (`cum >= factor * tau`); the integer test replaces it in this commit. Certificates use the indices of the whole problem; every GO is recomputed on every profile.
+10. **Solver diagnostics.** Every P3, P3+ and M-max run writes the solver log (campaign folder `solver_logs/`) and records in `diagnostico`: parameters out of default, model size before and after presolve, initial pair constraints (P3), presolve and root times, root value, nodes, cuts and stop reason (BestObjStop, BestBdStop, TIME_LIMIT ...).
+11. **Diagnostic of the reference (Section 10.9).** German and Taiwan, cell seed 0, P and R, rho = 20, m in {20, 26, 32}: 12 development queries, P3, P3+ and M-max at 600 s, 36 runs (`reference-diagnostic-plan` / `reference-diagnostic-report`), before the screening; it does not change the reference.
+12. **Support blocks.** Ablations and mechanism sample on m in {20, 26, 32}; mechanism at rho = 20, also measuring the flow of the restricted network; sensitivity at m = 26; development block on German and Taiwan with the main-block methods.
+13. **Repetitions.** Seed 1 for the solvers, seed 0 for the D-sub, E0-G and PORT (deterministic).
+14. **Noise measurement waived (PO-D34).** No prior measurement of the time variation with the six slots busy; the 5% repetition is the only measure of variation. Recorded under Deviations.
+
+Test results of this commit (local bench, Linux VM, Python 3.11): every test file passes, including tests 8 (doubled example), 17 (new part: M-max stop reason; diagnostic capture changes neither verdict nor nodes), 28 (redone, parts a to e and the constructed loss), 30, 31 (pilot records: D-sub-R 0.552, D-sub-BR0 0.587, E0-G 1.030 on the cohort of 26; sensitivity 0.564, 0.587, 1.030), 32 and 33 (a to d; part e: 104 Taiwan D-sub-R records equal, German checked by `opf restriction-check` on work-01). The definitive commit is this one; its hash and the work-01 results are recorded in a docs-only commit after the build.
+
+## Deviations
+
+- Noise measurement of the slots waived (PO-D34; item 14 of the addendum).

@@ -92,53 +92,57 @@ def report(queries: dict, runs: list[dict], truth: dict) -> str:
         out.append(f"- CONFLICT {queries[r['query_id']]['rotulos'][0]} {r['metodo']} {r['veredito']} vs {known[r['query_id']]}")
     for r in failures[:20]:
         out.append(f"- FAILURE {queries[r['query_id']]['rotulos'][0]} {r['metodo']}: {r['falha']}")
-    # decisions by base, representation, m
-    cell = defaultdict(lambda: defaultdict(list))
-    nopen = defaultdict(set)
+    # decisions by base, representation, m: distinct queries, outcome rule of Section 9.2
+    from . import analysis as A
+    meas = [r for r in meas if r.get("papel") != "controle"]
+    byq = A.by_query(meas, methods=TIMED)
+    known = A.truth_of(A.truth_events(meas) + [{"query_id": k, "verdade": v} for k, v in truth.items()]) \
+        if not conflicts else known
+    cell = defaultdict(set)
     for r in meas:
         q = queries[r["query_id"]]
-        key = (q["base"], q["representacao"], int(q["m"]))
-        nopen[key].add(r["query_id"])
-        cell[key][r["metodo"]].append(r)
+        f = A.fields(q)
+        cell[(f["base"], f["representacao"], f["m"])].add(r["query_id"])
     out += ["", "## Decisions within 600 s by base, representation and m", "",
-            "Cell: decided / open, median time of the decided runs.", "",
+            "Cell: distinct queries with a counted outcome (NO-GO with T- <= 600 s and, for the D-sub, a valid "
+            "verifier; GO with T_any <= 600 s and a checked rule) / open queries, median time of those.", "",
             "| Base | Rep | m | Open | " + " | ".join(TIMED) + " |", "|---|---|---|---|" + "---|" * len(TIMED)]
     for key in sorted(cell):
         row = []
         for mth in TIMED:
-            rs = cell[key].get(mth, [])
-            dec = [r for r in rs if r["veredito"] in ("GO", "NO-GO")]
+            ids = [i for i in cell[key] if mth in byq.get(i, {})]
+            dec = [byq[i][mth] for i in ids if A.decided(byq[i][mth])]
             med = statistics.median(_t(r) for r in dec) if dec else None
-            row.append(f"{len(dec)}/{len(rs)}" + (f" ({med:.0f} s)" if med is not None else ""))
-        out.append(f"| {key[0]} | {key[1]} | {key[2]} | {len(nopen[key])} | " + " | ".join(row) + " |")
-    # frontier: largest m with every open query decided
-    out += ["", "## Frontier: largest m with every open query decided", "",
-            "| Base | Rep | " + " | ".join(TIMED) + " |", "|---|---|" + "---|" * len(TIMED)]
-    for br in sorted({(k[0], k[1]) for k in cell}):
+            row.append(f"{len(dec)}/{len(ids)}" + (f" ({med:.0f} s)" if med is not None else ""))
+        out.append(f"| {key[0]} | {key[1]} | {key[2]} | {len(cell[key])} | " + " | ".join(row) + " |")
+    out += ["", "## Frontier by group (Section 11.10)", "",
+            "| Base | Rep | rho | " + " | ".join(TIMED) + " |", "|---|---|---|" + "---|" * len(TIMED)]
+    fr = {mth: A.frontier(byq, {q: queries[q] for q in byq}, mth) for mth in TIMED}
+    for g in sorted({g for f in fr.values() for g in f}):
         row = []
         for mth in TIMED:
-            best = None
-            for m in MS:
-                rs = cell.get((br[0], br[1], m), {}).get(mth, [])
-                if rs and all(r["veredito"] in ("GO", "NO-GO") for r in rs):
-                    best = m
-                elif rs:
-                    break
-            row.append("-" if best is None else str(best))
-        out.append(f"| {br[0]} | {br[1]} | " + " | ".join(row) + " |")
-    # slope on Taiwan P/R rho = 20
+            f = fr[mth].get(g)
+            if f is None:
+                row.append("no open queries")
+            elif f["primeira_falha"] is None:
+                row.append(f"complete coverage up to {f['ultimo_nivel']}")
+            else:
+                row.append(f"{f['fronteira']} (first failure {f['primeira_falha']})")
+        out.append(f"| {g[0]} | {g[1]} | {g[2]} | " + " | ".join(row) + " |")
     out += ["", "## Growth of the decision time with m (Taiwan P/R, rho = 20)", "",
-            "Least-squares slope of log2(T) against m over the decided runs (bits per column).", "",
-            "| Method | Decided runs | m values | Slope |", "|---|---|---|---|"]
+            "Fixed-effect slope of log2(T-) on m (families: base, representation, rho, cell seed), right-censored "
+            "at 600 s, on the cohort of queries whose truth is NO-GO; the decided-only slope and the sensitivity "
+            "with the queries of unknown truth beside it (Section 11.9).", "",
+            "| Method | Cohort queries | Censored | Families | Slope | Decided only | Sensitivity |",
+            "|---|---|---|---|---|---|---|"]
+    tw = {q: queries[q] for q in byq if (lambda f: f["base"] == "taiwan" and f["rho"] == 20
+                                         and f["representacao"] in ("P", "R"))(A.fields(queries[q]))}
     for mth in TIMED:
-        pts = []
-        for r in meas:
-            q = queries[r["query_id"]]
-            if (r["metodo"] == mth and q["base"] == "taiwan" and q["representacao"] in ("P", "R") and int(q["rho"]) == 20
-                    and r["veredito"] in ("GO", "NO-GO") and _t(r)):
-                pts.append((int(q["m"]), _t(r)))
-        sl = _slope(pts)
-        out.append(f"| {mth} | {len(pts)} | {sorted({m for m, _ in pts})} | {'-' if sl is None else f'{sl:.2f}'} |")
+        s = A.slope_report(byq, tw, mth, known, reps=0)
+        c, v = s["coorte"], s["sensibilidade"]
+        fmt = lambda x: "-" if x is None else f"{x:.2f}"
+        out.append(f"| {mth} | {c['consultas']} | {c['censuradas']} | {c['familias']} | {fmt(c['inclinacao'])} | "
+                   f"{fmt(c['inclinacao_decididas'])} | {fmt(v['inclinacao'])} |")
     # probe against the real tree
     sondas = {r["query_id"]: r["sonda"] for r in runs if r.get("metodo") == "SONDA" and r.get("sonda")}
     out += ["", "## Tree-size probe against the real tree", "",
@@ -151,13 +155,11 @@ def report(queries: dict, runs: list[dict], truth: dict) -> str:
             out.append(f"| {queries[r['query_id']]['rotulos'][0]} | {key} | {est:.0f} | {real} | "
                        f"{est / real if real else float('nan'):.2f} |")
     # viability gate (010)
-    e0 = {r["query_id"]: r for r in meas if r["metodo"] == "E0-G"}
-    viable = [r for r in meas if r["metodo"] in ("D-sub-BR0", "D-sub-R") and r["veredito"] == "NO-GO"
-              and queries[r["query_id"]]["representacao"] in ("P", "R")
-              and r["query_id"] in e0 and e0[r["query_id"]]["veredito"] not in ("GO", "NO-GO")]
+    viable = sorted({qid for qid, rs in byq.items() if A.fields(queries[qid])["representacao"] in ("P", "R")
+                     and any(A.nogo(rs.get(k)) for k in ("D-sub-BR0", "D-sub-R")) and not A.decided(rs.get("E0-G"))})
     out += ["", "## Viability gate (specification 010, Section 10.6)", "",
-            f"{'PASS' if viable else 'FAIL'}: {len(viable)} P/R open quer(ies) closed by the D-sub with a verified proof "
-            "where E0-G did not finish in 600 s."]
-    for r in viable[:12]:
-        out.append(f"- {queries[r['query_id']]['rotulos'][0]} ({r['metodo']}, {_t(r):.0f} s)")
+            f"{'PASS' if viable else 'FAIL'}: {len(viable)} distinct P/R open quer(ies) closed by the D-sub with a "
+            "verified proof within 600 s where E0-G did not decide within 600 s."]
+    for qid in viable[:12]:
+        out.append(f"- {queries[qid]['rotulos'][0]}")
     return "\n".join(out) + "\n"

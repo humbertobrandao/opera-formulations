@@ -1,6 +1,7 @@
 """P3, P3+ and the reference LP3: separation, tests 8 (linear part) and 11."""
 
 import itertools
+import math
 from fractions import Fraction as Fr
 
 import numpy as np
@@ -153,3 +154,18 @@ def test_11_sandwich_and_converse_on_random_subcubes():
                     assert has == bool(forced[ip, i_n])
             regions += 1
     assert regions >= 200
+
+
+def test_8_doubled_five_profile_example():
+    """PO-D44: with the multiplicities doubled, 0 < 1 < 2 also after the floor;
+    for K = 1 the linear bound closes the root and the pair bound does not."""
+    A = np.array([[1, 0, 0], [0, 1, 1], [0, 1, 0], [0, 0, 1], [1, 1, 1]])
+    prof = profiles_from_weights(A, np.array([2, 2, -2, -2, -2]))
+    assert abs(p3.all_covers_lp(prof) - 1.0) <= 1e-9
+    r = p3.lp3_reference(prof, time_limit=60)
+    assert r["estado"] == "completa" and abs(r["valor"] - 1.0) <= 1e-7
+    assert h_par(PairState(prof))[0] == 2
+    from opf.evaluate import enumerate_all
+    assert enumerate_all(prof).optimum.value == 0
+    # K = 1: floor(H_LP3) = 1 <= K closes the root; H_par = 2 > K does not
+    assert math.floor(r["valor"] + 1e-6) <= 1 < h_par(PairState(prof))[0]

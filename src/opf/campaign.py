@@ -194,8 +194,24 @@ class Campaign:
                 if self.claim(j["job_id"], launch, worker):
                     return j
             return WAIT
+        # Phases (specification 011, Section 11.1): a job with a phase starts
+        # only when every job of the earlier phases has a record.
+        phased = [j for j in self.plan if j.get("fase") is not None]
+        gate = min((j["fase"] for j in phased if j["job_id"] not in done), default=None)
+        if gate is not None and worker_class == "cronometrada":
+            for j in phased:
+                if (j["fase"] != gate or j["classe"] != worker_class or j["job_id"] in done or j["job_id"] in claimed
+                        or (j["gurobi"] and not has_gurobi)):
+                    continue
+                if self.claim(j["job_id"], launch, worker):
+                    return j
+            if any(j["fase"] == gate and j["classe"] == worker_class and j["job_id"] not in done
+                   and j["job_id"] in claimed for j in phased):
+                return WAIT
         measured_open = any(j["papel"] == "medida" and j["job_id"] not in done for j in self.plan)
         for j in self.plan:
+            if j.get("fase") is not None:
+                continue
             if (j["classe"] != worker_class or (j["gurobi"] and not has_gurobi)
                     or j["job_id"] in done or j["job_id"] in claimed):
                 continue
@@ -248,7 +264,8 @@ class InstanceCache:
             pool = self.registers[key]
             if pool["sha256"] != q["registro_sha256"]:
                 raise RuntimeError(f"the pool of {qid} differs from the one screened")
-            prof = pilot.cell_instance(pool, q["representacao"], int(q["m"]), int(q["rho"]))[0].profiles
+            prof = pilot.cell_instance(pool, q["representacao"], int(q["m"]), int(q["rho"]),
+                                       q.get("erro_caro", "FN"))[0].profiles
             return self._store(qid, q, prof)
         if q["registro"] not in self.registers:
             self.registers[q["registro"]] = load_register(os.path.join(self.camp.info["raiz_registros"],
@@ -333,6 +350,9 @@ def run_worker(camp_dir: str, worker: str, worker_class: str, launch: str, use_g
         if any(j["metodo"].startswith("D-sub") or j["metodo"] == "PORT" for j in mine):
             runner.warm_up()
             verifier = runner.VerifierProcess()
+    if session is not None:
+        from . import baselines
+        baselines.DIAG_DIR = os.path.join(camp.dir, "solver_logs")
     t_inic = time.perf_counter() - t0
     lic = os.environ.get("GUROBI_LICENSE_NAME") if session else None
     say(tag, f"start-up {t_inic:.1f} s; class {worker_class}; cores {os.environ.get('PINNED_CORES')}; "

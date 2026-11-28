@@ -164,7 +164,21 @@ def _gurobi_model(session: GurobiSession, prof: Profiles, K: int | None, indicat
     return model, x, t, z
 
 
+# Directory where every solver run keeps its log (specification 011, Section 8.4);
+# None: no log file. Set by the campaign worker before the clock.
+DIAG_DIR: str | None = None
+_STOP_NAMES = {2: "OPTIMAL", 3: "INFEASIBLE", 9: "TIME_LIMIT", 10: "SOLUTION_LIMIT", 15: "USER_OBJ_LIMIT"}
+
+
 def _gurobi_params(model, seed: int, time_limit: float | None, extra: dict):
+    model._diag_params = {"Threads": 1, "Seed": seed, "IntFeasTol": TOL, "FeasibilityTol": TOL, **extra}
+    model._diag_log = None
+    if DIAG_DIR:
+        import os
+        import uuid
+        os.makedirs(DIAG_DIR, exist_ok=True)
+        model._diag_log = os.path.join(DIAG_DIR, uuid.uuid4().hex[:16] + ".log")
+        model.Params.LogFile = model._diag_log
     model.Params.Threads = 1
     model.Params.Seed = seed
     model.Params.IntFeasTol = TOL
@@ -173,6 +187,41 @@ def _gurobi_params(model, seed: int, time_limit: float | None, extra: dict):
         model.Params.TimeLimit = max(0.0, time_limit)
     for k, v in extra.items():
         model.setParam(k, v)
+
+
+def diagnostics(model, extra: dict | None = None) -> dict:
+    """Per-run diagnosis of a Gurobi run (Section 8.4), read from the model
+    attributes and from its log; it changes nothing in the run."""
+    import re
+    d = {"parametros": {k: (float(v) if isinstance(v, float) else v) for k, v in getattr(model, "_diag_params", {}).items()},
+         "linhas": int(model.NumConstrs), "colunas": int(model.NumVars), "nao_zeros": int(model.NumNZs),
+         "status": int(model.Status), "status_nome": _STOP_NAMES.get(int(model.Status), str(model.Status)),
+         "nos": float(model.NodeCount), "log": getattr(model, "_diag_log", None)}
+    d.update(extra or {})
+    path = d["log"]
+    if path:
+        try:
+            text = open(path, encoding="utf-8", errors="replace").read()
+        except OSError:
+            text = ""
+        m = re.search(r"Presolved: (\d+) rows, (\d+) columns, (\d+) nonzeros", text)
+        if m:
+            d.update(linhas_presolve=int(m.group(1)), colunas_presolve=int(m.group(2)), nao_zeros_presolve=int(m.group(3)))
+        m = re.search(r"Presolve time: ([0-9.]+)s", text)
+        if m:
+            d["t_presolve_s"] = float(m.group(1))
+        m = re.search(r"Root relaxation: objective ([-+0-9.eE]+), (\d+) iterations, ([0-9.]+) seconds", text)
+        if m:
+            d.update(raiz_valor=float(m.group(1)), raiz_iteracoes=int(m.group(2)), t_raiz_s=float(m.group(3)))
+        elif "Root relaxation: infeasible" in text:
+            d["raiz_valor"] = "inviavel"
+        m = re.search(r"Lazy constraints: (\d+)", text)
+        if m:
+            d["restricoes_preguicosas_log"] = int(m.group(1))
+        cuts = dict(re.findall(r"^  ([A-Za-z][A-Za-z -]+): (\d+)$", text.split("Cutting planes:")[-1], re.M)) \
+            if "Cutting planes:" in text else {}
+        d["cortes"] = {k.strip(): int(v) for k, v in cuts.items()}
+    return d
 
 
 def _start_listener(model):
@@ -231,6 +280,17 @@ def solve_gurobi(session: GurobiSession, method: str, prof: Profiles, K: int, wi
     res.status = str(model.Status)
     res.nodes = float(model.NodeCount) if hasattr(model, "NodeCount") else None
     has_sol = model.SolCount > 0
+    stop = None
+    if maximize:
+        # The stop is read from what ended the run: an incumbent at or above
+        # K + 1 (BestObjStop, gives GO) or a bound at or below K + 1/2
+        # (BestBdStop, gives NO-GO); Gurobi reports OPTIMAL instead of
+        # USER_OBJ_LIMIT when it closes the gap at the same moment.
+        if has_sol and model.ObjVal >= K + 1 - 1e-6:
+            stop = "BestObjStop"
+        elif model.Status in (GRB.USER_OBJ_LIMIT, GRB.OPTIMAL) and float(model.ObjBound) <= K + 0.5:
+            stop = "BestBdStop"
+    res.extra["diagnostico"] = diagnostics(model, {"motivo_parada": stop or _STOP_NAMES.get(int(model.Status), str(model.Status))})
     if maximize:
         res.bound = float(model.ObjBound) if model.Status in (GRB.OPTIMAL, GRB.USER_OBJ_LIMIT, GRB.TIME_LIMIT) else None
         if has_sol and model.ObjVal >= K + 1 - 1e-6:

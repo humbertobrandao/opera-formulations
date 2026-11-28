@@ -5,6 +5,8 @@ Gurobi tests run in the gurobi image with the size-limited license, which these
 sizes respect; CP-SAT tests run in both images.
 """
 
+import os
+
 import numpy as np
 import pytest
 
@@ -116,3 +118,30 @@ def test_session_waits_while_the_license_is_busy(monkeypatch):
     calls["n"] = -100
     with pytest.raises(baselines.LicenseUnavailable):
         baselines.GurobiSession(wait_s=0, retry_s=60)
+
+
+def test_17_m_max_stop_reason_matches_the_verdict(session):
+    """PO-D44: the M-max stops by BestObjStop exactly on the GO and by
+    BestBdStop exactly on the NO-GO."""
+    for prof in instances(175, 20):
+        u = enumerate_all(prof).optimum.value
+        for K, expected, stop in ((u - 1, "GO", "BestObjStop"), (u, "NO-GO", "BestBdStop")):
+            r = check("M-max", prof, K, expected, session)
+            assert r.extra["diagnostico"]["motivo_parada"] == stop, (K, r.extra["diagnostico"])
+
+
+@pytest.mark.parametrize("method", ["P3", "P3+", "M-max"])
+def test_17_diagnostic_capture_changes_neither_verdict_nor_nodes(method, session, tmp_path):
+    for prof in instances(176, 8):
+        u = enumerate_all(prof).optimum.value
+        for K in (u - 1, u):
+            baselines.DIAG_DIR = None
+            a = baselines.solve(method, prof, K, None, seed=0, session=session)
+            baselines.DIAG_DIR = str(tmp_path)
+            try:
+                b = baselines.solve(method, prof, K, None, seed=0, session=session)
+            finally:
+                baselines.DIAG_DIR = None
+            assert (a.verdict, a.nodes) == (b.verdict, b.nodes), (method, K)
+            d = b.extra["diagnostico"]
+            assert d["log"] and os.path.exists(d["log"]) and "motivo_parada" in d and "linhas" in d
