@@ -58,8 +58,11 @@ Replaced by the contingency rule of the addendum below (PO-D44): no value of m l
 13. **Repetitions.** Seed 1 for the solvers, seed 0 for the D-sub, E0-G and PORT (deterministic).
 14. **Noise measurement waived (PO-D34).** No prior measurement of the time variation with the six slots busy; the 5% repetition is the only measure of variation. Recorded under Deviations.
 
+15. **P3+ separates at the root always (diagnostic of the reference, PO-D47).** The diagnostic of 28/11/2026 showed zero fractional rounds of P3+ in the six Taiwan runs: the fractional separation ran only when Gurobi handed a node relaxation solved to optimality to the callback, which it never did while it stayed in the lazy loop of the root. Correction, P3+ only: before the branch-and-bound, the linear relaxation of the initial model is solved and the fractional separation of Section 8.4 (at most 2,000 pairs per round, dynamic program when q+ <= 10^4) is applied until it finds no violated cover, the relaxation is not optimal, or 10% of the budget is spent; the covers found become constraints of the model; everything runs inside the clock and the solver gets the time left. The rest of P3+ (lazy integer separation at every candidate, fractional separation at the first 2,047 nodes) does not change. P3, M-max and the D-sub do not change. Recorded per run: `rodadas_raiz`, `cortes_raiz`, `t_raiz_p3plus_s`, `parada_raiz`.
+
 Test results of this commit (local bench, Linux VM, Python 3.11): every test file passes, including tests 8 (doubled example), 17 (new part: M-max stop reason; diagnostic capture changes neither verdict nor nodes), 28 (redone, parts a to e and the constructed loss), 30, 31 (pilot records: D-sub-R 0.552, D-sub-BR0 0.587, E0-G 1.030 on the cohort of 26; sensitivity 0.564, 0.587, 1.030), 32 and 33 (a to d; part e: 104 Taiwan D-sub-R records equal, German checked by `opf restriction-check` on work-01). The definitive commit is this one; its hash and the work-01 results are recorded in a docs-only commit after the build.
 
 ## Deviations
 
 - Noise measurement of the slots waived (PO-D34; item 14 of the addendum).
+- P3+ root round added after the diagnostic of the reference, before the screening (PO-D47; item 15 of the addendum).
