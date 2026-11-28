@@ -23,7 +23,7 @@ import hashlib
 import json
 import math
 import re
-from collections import defaultdict
+from collections import Counter, defaultdict
 from fractions import Fraction
 
 import numpy as np
@@ -316,4 +316,77 @@ def slope_report(byq, queries, method, truth, pred=None, reps=300) -> dict:
            "bootstrap": bootstrap(pts, block_of, reps=reps),
            "consultas_sem_verdade": unknown, "consultas_abertas": len(cohort)}
     out["so_descritiva"] = bool(cohort) and unknown * 3 > len(cohort)
+    return out
+
+
+# ------------------------------------------------------------------ GO by representation (PO-D49)
+
+def cell_key(label: str) -> tuple:
+    c = cell_of(label)
+    return (c["base"], c["semente_celula"], c["m"], c["rho"])
+
+
+def query_status(q: dict, truth: dict, byq: dict, operational: bool) -> str:
+    """GO, NO-GO or unknown for one query. Immediate classes of the screening
+    count in both readings. truth (operational=False): any established verdict
+    at the cut-off; operational: a counted outcome within 600 s of any
+    programmed method of the main block."""
+    cls = q["classe_inicial"]
+    if cls == "GO_imediato":
+        return "GO"
+    if cls == "NO-GO_imediato":
+        return "NO-GO"
+    if not operational:
+        return truth.get(q["query_id"], "desconhecida")
+    rs = byq.get(q["query_id"], {}).values()
+    if any(go(r) for r in rs):
+        return "GO"
+    if any(nogo(r) for r in rs):
+        return "NO-GO"
+    return "desconhecida"
+
+
+def go_by_representation(queries: dict, truth: dict, byq: dict, operational: bool = False, bases=None) -> dict:
+    """Section 11.12 (PO-D49): per grid cell (dataset, cell seed, m, rho) the
+    status in B, P and R; only cells present in the three representations with
+    the same K enter; cells whose K differs are counted apart."""
+    cells = defaultdict(dict)
+    for q in queries.values():
+        for lab in q["rotulos"]:
+            k = cell_key(lab)
+            if bases is not None and k[0] not in bases:
+                continue
+            cells[k][cell_of(lab)["representacao"]] = (query_status(q, truth, byq, operational), q.get("K"))
+    full = {k: v for k, v in cells.items() if set(v) == {"B", "P", "R"}}
+    same_k = {k: {r: s for r, (s, _) in v.items()} for k, v in full.items() if len({kk for _, kk in v.values()}) == 1}
+    out = {"celulas": len(same_k), "celulas_K_diferente": len(full) - len(same_k),
+           "celulas_incompletas": len(cells) - len(full), "por_representacao": {}, "pares": {}, "uniao": {}}
+    n = len(same_k)
+    for rep in "BPR":
+        c = Counter(v[rep] for v in same_k.values())
+        out["por_representacao"][rep] = {"GO": c["GO"], "NO-GO": c["NO-GO"], "desconhecida": c["desconhecida"],
+                                         "fracao_GO_intervalo": None if not n else
+                                         [c["GO"] / n, (c["GO"] + c["desconhecida"]) / n]}
+    for a, b in (("B", "P"), ("B", "R"), ("P", "R")):
+        c = Counter()
+        for v in same_k.values():
+            sa, sb = v[a], v[b]
+            if "desconhecida" in (sa, sb):
+                c["alguma_desconhecida"] += 1
+            elif sa == "GO" and sb == "GO":
+                c["ambos"] += 1
+            elif sa == "GO":
+                c[f"so_{a}"] += 1
+            elif sb == "GO":
+                c[f"so_{b}"] += 1
+            else:
+                c["nenhum"] += 1
+        out["pares"][f"{a}x{b}"] = dict(c)
+    u = Counter()
+    for v in same_k.values():
+        s = set(v.values())
+        u["GO_em_alguma"] += "GO" in s
+        u["GO_so_fora_de_B"] += v["B"] != "GO" and "GO" in (v["P"], v["R"])
+        u["todas_NO-GO"] += s == {"NO-GO"}
+    out["uniao"] = dict(u)
     return out
