@@ -161,6 +161,9 @@ def test_28_frontier_campaign_with_controls(tmp_path):
                          capture_output=True, text=True)
     assert rep.returncode == 0, rep.stdout + rep.stderr
     assert "Viability gate" in (tmp_path / "f.md").read_text()
+    chk = subprocess.run([sys.executable, "-m", "opf", "restriction-check", "--campaign", str(tmp_path / "ok")],
+                         capture_output=True, text=True)
+    assert chk.returncode == 0 and "PASS" in chk.stdout + chk.stderr, chk.stdout + chk.stderr
 
 
 def test_final_plan_cells_and_jobs():
