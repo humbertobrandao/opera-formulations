@@ -117,7 +117,8 @@ def reference_report(queries: dict, runs: list[dict]) -> str:
     """Time split and stop reason of each run of the reference diagnostic."""
     out = ["# Diagnostic of the reference (specification 011, Section 10.9)", "",
            "| Query | K | Method | Verdict | T (s) | Prep. (s) | Presolve (s) | Root (s) | Root value | Nodes | "
-           "Rows -> presolved | Cuts | Stop | Failure |", "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|"]
+           "Rows -> presolved | Cuts | Stop | Failure | Our separation (s) | P3+ root rounds / covers / s / stop |",
+           "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|"]
     key = lambda r: (queries[r["query_id"]]["rotulos"][0], SOLVERS.index(r["metodo"]))
     for r in sorted((r for r in runs if r.get("metodo") in SOLVERS), key=key):
         q, d = queries[r["query_id"]], r.get("diagnostico") or {}
@@ -127,7 +128,10 @@ def reference_report(queries: dict, runs: list[dict]) -> str:
         out.append(f"| {q['rotulos'][0]} | {q['K']} | {r['metodo']} | {r['veredito']} | {f(T)} | {f(r.get('t_preparo_s'), 2)} | "
                    f"{f(d.get('t_presolve_s'), 2)} | {f(d.get('t_raiz_s'), 2)} | {d.get('raiz_valor', '-')} | "
                    f"{f(d.get('nos'), 0)} | {d.get('linhas', '-')} -> {d.get('linhas_presolve', '-')} | {cuts} | "
-                   f"{d.get('motivo_parada', '-')} | {r.get('falha') or ''} |")
+                   f"{d.get('motivo_parada', '-')} | {r.get('falha') or ''} | {f((r.get('extra') or {}).get('t_separacao_s'))} | "
+                   + (f"{(r.get('extra') or {}).get('rodadas_raiz')} / {(r.get('extra') or {}).get('cortes_raiz')} / "
+                      f"{f((r.get('extra') or {}).get('t_raiz_p3plus_s'))} / {(r.get('extra') or {}).get('parada_raiz')}"
+                      if r["metodo"] == "P3+" else "-") + " |")
     out += ["", "Reading (Section 10.9): this diagnostic does not change the reference. A defect of implementation "
                 "(a parameter, a model or a stop that differs from Section 8.4) goes back to Humberto before the "
                 "screening."]

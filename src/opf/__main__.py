@@ -1082,11 +1082,17 @@ def cmd_reference_diagnostic_plan(args) -> int:
     if len(qs) != 12:
         say(tag, f"FAIL {len(qs)} open development queries found; Section 10.9 expects 12")
         return 1
+    methods = args.methods.split(",") if args.methods else list(final_plan.SOLVERS)
+    if any(m not in final_plan.SOLVERS for m in methods):
+        say(tag, f"FAIL methods must be among {final_plan.SOLVERS}")
+        return 1
+    if args.bases:
+        qs = [q for q in qs if q["base"] in args.bases.split(",")]
     jobs = [campaign.job(m, q["query_id"], 0, args.budget, extra={"bloco": "diagnostico_referencia"})
-            for q in qs for m in final_plan.SOLVERS]
+            for q in qs for m in methods]
     campaign.write_plan(args.out, args.queries, ".", jobs, args.order_seed,
                         meta={"tipo": "diagnostico_referencia", "diagnostico": final_plan.REFERENCE_DIAG})
-    say(tag, f"{len(qs)} queries, {len(jobs)} job(s) of {', '.join(final_plan.SOLVERS)} written to {args.out}")
+    say(tag, f"{len(qs)} queries, {len(jobs)} job(s) of {', '.join(methods)} written to {args.out}")
     return 0
 
 
@@ -1505,6 +1511,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--out", required=True)
     p.add_argument("--order-seed", type=int, required=True)
     p.add_argument("--budget", type=float, default=600.0)
+    p.add_argument("--methods", default=None, help="subset of P3,P3+,M-max (default: all three)")
+    p.add_argument("--bases", default=None, help="subset of german,taiwan (default: both)")
     p = sub.add_parser("reference-diagnostic-report", help="report of the diagnostic of the reference")
     p.add_argument("--campaign", default="results/campaigns/diagnostico-referencia")
     p.add_argument("--out", default="results/fronteira/diagnostico_referencia.md")

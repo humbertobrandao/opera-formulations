@@ -54,6 +54,8 @@ from .pairs import PairState
 TOL = 1e-6
 P3PLUS_MAX_PAIRS = 2000
 P3PLUS_DP_LIMIT = 10_000
+P3PLUS_ROOT_SHARE = 0.10        # share of the budget for the root round of P3+ (PO-D47)
+P3PLUS_ROOT_ROUNDS = 1000       # safety cap on the rounds of the root round
 P3PLUS_DEPTH = 10
 LP3_DP_LIMIT = 1_000_000
 
@@ -384,24 +386,73 @@ def solve_p3(session, prof: Profiles, K: int, witness, seed: int = 0, budget: fl
     model.setObjective(0.0)
     model.update()
     xv, zv = x.tolist(), z.tolist()
-    stats = {"t": 0.0, "calls": 0, "lazy": 0, "user": 0, "rounds_frac": 0}
+    stats = {"t": 0.0, "calls": 0, "lazy": 0, "user": 0, "rounds_frac": 0, "root_rounds": 0, "root_cuts": 0,
+             "root_s": 0.0, "root_stop": None}
     node_limit = 2 ** (depth + 1) - 1
 
-    def add_cuts(cb_add, cp, cn, starts, cols):
+    def add_cuts(cb_add, cp, cn, starts, cols, xs_=None, zs_=None):
+        xs_, zs_ = (xv if xs_ is None else xs_), (zv if zs_ is None else zs_)
         for k in range(cp.size):
             p, n = int(cp[k]), int(cn[k])
             d = A[p] - A[n]
-            expr = zv[p] - zv[n]
+            expr = zs_[p] - zs_[n]
             const = 0.0
             for j in cols[starts[k]:starts[k + 1]]:
                 j = int(j)
                 if d[j] > 0:
-                    expr -= xv[j]
+                    expr -= xs_[j]
                 else:
-                    expr += xv[j]
+                    expr += xs_[j]
                     const += 1.0
             cb_add(expr <= const)
         return cp.size
+
+    def root_round(deadline):
+        """P3+ separates at the root always (Section 8.4; PO-D47): the linear
+        relaxation of the current model is solved and the fractional separation
+        of P3+ (same pairs, same limits) is applied until it finds no violated
+        cover, the share of the budget runs out or the relaxation is no longer
+        optimal. The covers found become constraints of the model. Runs inside
+        the clock; the solver gets only the time left."""
+        t = time.perf_counter()
+        model.update()
+        rel = model.relax()
+        rel.Params.OutputFlag = 0
+        rel.Params.LogFile = ""
+        rel.Params.Threads = 1
+        rv = rel.getVars()
+        xr_v, zr_v = rv[:m], rv[m:m + N]
+        stop = "sem_cortes"
+        while stats["root_rounds"] < P3PLUS_ROOT_ROUNDS:
+            left = None if deadline is None else deadline - time.perf_counter()
+            if left is not None and left <= 0:
+                stop = "orcamento_da_raiz"
+                break
+            if left is not None:
+                rel.Params.TimeLimit = left
+            rel.optimize()
+            stats["root_rounds"] += 1                   # one solve of the relaxation = one round
+            if rel.Status != GRB.OPTIMAL:
+                stop = {GRB.INFEASIBLE: "relaxacao_inviavel", GRB.TIME_LIMIT: "orcamento_da_raiz"}.get(
+                    int(rel.Status), f"status_{int(rel.Status)}")
+                break
+            xr = np.array(rel.getAttr("X", xr_v), dtype=np.float64)
+            zr = np.array(rel.getAttr("X", zr_v), dtype=np.float64)
+            ts = time.perf_counter()
+            P, Nn, D = _candidate_pairs(pos, neg, zr, P3PLUS_MAX_PAIRS, TOL)
+            cp, cn, st, cols, _ = _fractional_separation(A, P, Nn, D, xr, 1, P3PLUS_DP_LIMIT, TOL)
+            stats["t"] += time.perf_counter() - ts
+            if cp.size == 0:
+                stop = "sem_cortes"
+                break
+            add_cuts(rel.addConstr, cp, cn, st, cols, xr_v, zr_v)
+            stats["root_cuts"] += add_cuts(model.addConstr, cp, cn, st, cols)
+        else:
+            stop = "teto_de_rodadas"
+        rel.dispose()
+        model.update()
+        stats["root_s"] = time.perf_counter() - t
+        stats["root_stop"] = stop
 
     def callback(mdl, where):
         if where == GRB.Callback.MIPSOL:
@@ -440,6 +491,11 @@ def solve_p3(session, prof: Profiles, K: int, witness, seed: int = 0, budget: fl
         res.failure = "limite_de_busca"
         return res
     t1 = time.perf_counter()
+    if plus:
+        share = None if limit is None else P3PLUS_ROOT_SHARE * limit
+        root_round(None if share is None else t1 + share)
+        if limit is not None:
+            model.Params.TimeLimit = max(0.0, limit - (time.perf_counter() - t1))
     model.optimize(callback)
     res.t_busca_s = time.perf_counter() - t1
     res.status = str(model.Status)
@@ -451,7 +507,9 @@ def solve_p3(session, prof: Profiles, K: int, witness, seed: int = 0, budget: fl
                                                                                                str(model.Status))})
     res.extra.update({"t_separacao_s": stats["t"], "chamadas_separacao": stats["calls"],
                       "cortes_preguicosos": stats["lazy"], "cortes_usuario": stats["user"],
-                      "rodadas_fracionarias": stats["rounds_frac"], "pares_iniciais": int(gp_.size),
+                      "rodadas_fracionarias": stats["rounds_frac"], "rodadas_raiz": stats["root_rounds"],
+                      "cortes_raiz": stats["root_cuts"], "t_raiz_p3plus_s": stats["root_s"],
+                      "parada_raiz": stats["root_stop"], "pares_iniciais": int(gp_.size),
                       "limite_nos_P3plus": node_limit if plus else None})
     if model.Status == GRB.INFEASIBLE:
         res.verdict = "NO-GO"
