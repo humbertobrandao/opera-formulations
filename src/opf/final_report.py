@@ -196,6 +196,42 @@ def report(queries_path: str, runs: list[dict], out_dir: str, cutoff: str | None
             else:
                 row.append(f"{f['fronteira']} (first failure {f['primeira_falha']})")
         out.append(f"| {g[0]} | {g[1]} | {g[2]} | " + " | ".join(row) + " |")
+    # 11.12 GO by representation, paired by cell (PO-D49; descriptive)
+    out += ["", "## GO by representation, paired by grid cell (Section 11.12; descriptive)", "",
+            "Unit: grid cell (dataset, cell seed, m, rho) present in B, P and R with the same K. Truth reading: "
+            "verdict established at the cut-off by any source (screening, checked GO rule, verified proof, complete "
+            "enumeration). Operational reading: counted outcome within 600 s of any programmed method, plus the "
+            "immediate classes of the screening. Not part of the confirmatory test; it says nothing about "
+            "generalization outside the audit sample, and choosing the representation after seeing which one "
+            "gives GO is a different decision rule from fixing one in advance.", ""]
+    for reading, op in (("truth", False), ("operational, 600 s", True)):
+        g = A.go_by_representation(Q, truth, byq, operational=op, bases=bases)
+        out += [f"### Reading: {reading}", "",
+                f"Cells: {g['celulas']} (K different across representations: {g['celulas_K_diferente']}; "
+                f"cells without the three representations: {g['celulas_incompletas']}).", "",
+                "| Representation | GO | NO-GO | Unknown | GO share (bounds) |", "|---|---|---|---|---|"]
+        for rep in "BPR":
+            r = g["por_representacao"][rep]
+            iv = r["fracao_GO_intervalo"]
+            out.append(f"| {rep} | {r['GO']} | {r['NO-GO']} | {r['desconhecida']} | "
+                       + ("-" if iv is None else f"{100 * iv[0]:.1f}% to {100 * iv[1]:.1f}%") + " |")
+        out += ["", "| Pair | only first | only second | both | neither | some unknown |", "|---|---|---|---|---|---|"]
+        for pair, c in g["pares"].items():
+            a, b = pair.split("x")
+            out.append(f"| {a} x {b} | {c.get('so_' + a, 0)} | {c.get('so_' + b, 0)} | {c.get('ambos', 0)} | "
+                       f"{c.get('nenhum', 0)} | {c.get('alguma_desconhecida', 0)} |")
+        u = g["uniao"]
+        out += ["", f"GO in at least one representation: {u.get('GO_em_alguma', 0)}; GO in P or R but not in B: "
+                    f"{u.get('GO_so_fora_de_B', 0)}; NO-GO in all three: {u.get('todas_NO-GO', 0)}.", ""]
+        if not op:
+            out += ["| Dataset | Cells | GO share B | GO share P | GO share R |", "|---|---|---|---|---|"]
+            for b in bases:
+                gb = A.go_by_representation(Q, truth, byq, operational=False, bases=(b,))
+                if not gb["celulas"]:
+                    continue
+                sh = [gb["por_representacao"][r]["fracao_GO_intervalo"] for r in "BPR"]
+                out.append(f"| {b} | {gb['celulas']} | " + " | ".join(f"{100 * x[0]:.0f}-{100 * x[1]:.0f}%" for x in sh) + " |")
+            out += [""]
     # 8.4 solver diagnostics
     out += ["", "## Solver diagnostics (Section 8.4)", "",
             "| Method | Runs | Stop reasons | Median presolve (s) | Median root (s) | Median nodes |", "|---|---|---|---|---|---|"]

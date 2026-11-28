@@ -415,3 +415,28 @@ def test_33e_bench_note():
     """Test 33 (e) runs as `opf restriction-check` on the development records
     (work-01) and as ~/bench/check33e.py on Taiwan in the local bench."""
     assert True
+
+
+def test_go_by_representation_paired_by_cell():
+    lab = lambda rep, s=0, m=20: f"adult s{s} m={m} {rep} D=1000 rho=20 FN"
+    qs = {}
+    def add(qid, rep, cls, K=10, s=0):
+        qs[qid] = dict(Q(qid, [lab(rep, s)], cls=cls), K=K)
+    add("b0", "B", "aberta"); add("p0", "P", "GO_imediato"); add("r0", "R", "aberta")         # cell 0
+    add("b1", "B", "NO-GO_imediato", s=1); add("p1", "P", "aberta", s=1); add("r1", "R", "aberta", s=1)
+    add("b2", "B", "GO_imediato", s=2); add("p2", "P", "GO_imediato", s=2); add("r2", "R", "GO_imediato", K=11, s=2)
+    runs = [R("b0", "D-sub-R", "NO-GO", T=5.0, status_verificador="VALIDO", g="prova_conferida"),
+            R("r0", "E0-G", "GO", Tq=700.0, regra_GO={"x": [1], "t": 1, "V": 11}),          # GO after 600 s
+            R("p1", "D-sub-R", "GO", Tq=50.0, regra_GO={"x": [1], "t": 1, "V": 11}),
+            R("r1", "D-sub-R", "INCONCLUSIVO")]
+    byq = A.by_query(runs)
+    truth = A.truth_of(A.truth_events(runs))
+    g = A.go_by_representation(qs, truth, byq)
+    assert g["celulas"] == 2 and g["celulas_K_diferente"] == 1        # cell 2 has a different K in R
+    assert g["por_representacao"]["B"] == {"GO": 0, "NO-GO": 2, "desconhecida": 0, "fracao_GO_intervalo": [0.0, 0.0]}
+    assert g["por_representacao"]["R"]["GO"] == 1 and g["por_representacao"]["R"]["desconhecida"] == 1
+    assert g["pares"]["BxP"] == {"so_P": 2}
+    assert g["pares"]["BxR"] == {"so_R": 1, "alguma_desconhecida": 1}
+    assert g["uniao"]["GO_so_fora_de_B"] == 2
+    op = A.go_by_representation(qs, truth, byq, operational=True)
+    assert op["por_representacao"]["R"]["GO"] == 0                    # the E0-G GO came after 600 s
