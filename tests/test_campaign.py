@@ -267,3 +267,14 @@ def test_orphaned_control_stops_the_campaign(tmp_path):
     assert rec["falha"] == "processo_encerrado" and rec["controle_falhou"]
     assert campaign.Campaign(camp_dir).stopped()
     assert len(campaign.Campaign(camp_dir).collect()) == 1      # nothing else ran
+
+
+def test_no_temporary_name_is_built_from_the_pid():
+    """Every container runs its process as PID 1; temporary names must not use it."""
+    import pathlib
+    import re
+    src = pathlib.Path(campaign.__file__).parent
+    bad = [str(p) for p in src.rglob("*.py") if re.search(r"tmp\S*getpid|getpid\(\)\S*tmp", p.read_text())]
+    assert not bad, bad
+    a, b = campaign.unique_tmp("x"), campaign.unique_tmp("x")
+    assert a != b and a.startswith("x.tmp-")

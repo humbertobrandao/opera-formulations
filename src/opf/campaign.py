@@ -71,8 +71,16 @@ def _write_once(path: str, text: str) -> None:
         fh.write(text)
 
 
+def unique_tmp(path: str) -> str:
+    """Temporary name for an atomic write. Never built from the PID: every
+    container runs its worker as PID 1, so the PID does not tell two workers
+    apart (control j00001 of the main block, 28/11/2026)."""
+    import uuid
+    return f"{path}.tmp-{uuid.uuid4().hex}"
+
+
 def _atomic_json(path: str, rec: dict) -> None:
-    tmp = path + f".tmp{os.getpid()}"
+    tmp = unique_tmp(path)
     with open(tmp, "w", encoding="utf-8") as fh:
         json.dump(rec, fh, sort_keys=True, ensure_ascii=True)
         fh.flush()
@@ -276,11 +284,8 @@ class InstanceCache:
 
     def _store(self, qid: str, q: dict, prof):
         from . import canonical
-        import uuid
         path = os.path.join(self.camp.dir, "instances", q["hash_instancia"] + ".bin")
-        # Every container runs its worker as PID 1, so the PID does not tell two
-        # workers apart: the temporary name is unique (28/11/2026, control j00001).
-        tmp = path + f".tmp-{uuid.uuid4().hex}"
+        tmp = unique_tmp(path)
         if canonical.write(prof, tmp) != q["hash_instancia"]:
             raise RuntimeError(f"rebuilt instance of {qid} differs from the registry")
         try:
