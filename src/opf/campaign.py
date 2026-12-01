@@ -276,11 +276,18 @@ class InstanceCache:
 
     def _store(self, qid: str, q: dict, prof):
         from . import canonical
+        import uuid
         path = os.path.join(self.camp.dir, "instances", q["hash_instancia"] + ".bin")
-        tmp = path + f".tmp{os.getpid()}"
+        # Every container runs its worker as PID 1, so the PID does not tell two
+        # workers apart: the temporary name is unique (28/11/2026, control j00001).
+        tmp = path + f".tmp-{uuid.uuid4().hex}"
         if canonical.write(prof, tmp) != q["hash_instancia"]:
             raise RuntimeError(f"rebuilt instance of {qid} differs from the registry")
-        os.replace(tmp, path)
+        try:
+            os.replace(tmp, path)          # identical bytes: the last writer wins harmlessly
+        except FileNotFoundError:
+            if not (os.path.exists(path) and hashlib.sha256(open(path, "rb").read()).hexdigest() == q["hash_instancia"]):
+                raise
         if len(self.profiles) > 8:
             self.profiles.pop(next(iter(self.profiles)))
         self.profiles[qid] = (prof, path)
@@ -324,9 +331,16 @@ def run_worker(camp_dir: str, worker: str, worker_class: str, launch: str, use_g
     for jid, c in camp.claims(launch).items():
         if c.get("trabalhador") == worker and jid not in done:
             j = next(x for x in camp.plan if x["job_id"] == jid)
-            _atomic_json(camp.result_path(jid), _orphan_record(j, worker, last_exit))
+            rec = _orphan_record(j, worker, last_exit)
+            if j.get("papel") == "controle":
+                rec["verdade_esperada"] = j.get("verdade_esperada")
+                rec["controle_falhou"] = check_control(j, rec) or f"failure {rec['falha']}"
+            _atomic_json(camp.result_path(jid), rec)
             say(tag, f"{jid} {j['metodo']} closed as INCONCLUSIVO (container ended during the run, "
                      f"exit code {last_exit})")
+            if rec.get("controle_falhou"):     # a control that never finished is a failed control
+                camp.stop(f"{jid} {j['metodo']} {j['query_id']}: {rec['controle_falhou']}")
+                say(tag, f"CONTROL FAILED, campaign stopped: {rec['controle_falhou']}")
     t0 = time.perf_counter()
     session, verifier = None, None
     mine = [j for j in camp.plan if j["classe"] == worker_class]
