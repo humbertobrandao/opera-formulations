@@ -238,6 +238,21 @@ class Campaign:
             by[k] = (tot + 1, fin + (j["job_id"] in done))
         return {f"{p}/{c}": {"total": t, "feitos": f} for (p, c), (t, f) in sorted(by.items())}
 
+    def collect_with_plan(self) -> list[dict]:
+        """collect() with the plan fields every analysis needs (bloco, fase)
+        copied from the plan by job_id: the run records of the main block
+        launched on 28/11/2026 do not carry them, and without them a
+        repetition would be read as an original run."""
+        plan = {j["job_id"]: j for j in self.plan}
+        out = []
+        for r in self.collect():
+            j = plan.get(r.get("job_id"), {})
+            for k in ("bloco", "fase"):
+                if r.get(k) is None and j.get(k) is not None:
+                    r[k] = j[k]
+            out.append(r)
+        return out
+
     def collect(self) -> list[dict]:
         """The records of the finished jobs, in plan order."""
         out = []
@@ -504,7 +519,7 @@ def run_worker(camp_dir: str, worker: str, worker_class: str, launch: str, use_g
             rec.update({"job_id": j["job_id"], "ordem_plano": j["ordem"], "papel": j["papel"],
                         "trabalhador": worker, "licenca": lic if j["gurobi"] else None,
                         "inicio": start, "fim": now(), "lancamento": launch,
-                        "orcamento_s": j["orcamento_s"]})
+                        "orcamento_s": j["orcamento_s"], "bloco": j.get("bloco"), "fase": j.get("fase")})
             if j["papel"] == "controle":
                 rec["verdade_esperada"] = j.get("verdade_esperada")
                 bad = check_control(j, rec)

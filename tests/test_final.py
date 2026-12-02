@@ -440,3 +440,31 @@ def test_go_by_representation_paired_by_cell():
     assert g["uniao"]["GO_so_fora_de_B"] == 2
     op = A.go_by_representation(qs, truth, byq, operational=True)
     assert op["por_representacao"]["R"]["GO"] == 0                    # the E0-G GO came after 600 s
+
+
+def test_repetitions_never_replace_the_original(tmp_path):
+    """Section 9.5: a repetition never replaces the original run. The records of
+    the main block launched on 28/11/2026 do not carry 'bloco'; the plan does."""
+    from opf import campaign
+    from test_campaign import registry
+    q, root = registry(tmp_path)
+    qs = [json.loads(line) for line in open(q)]
+    qid = next(x for x in qs if x["classe_inicial"] == "aberta")["query_id"]
+    jobs = [campaign.job("E0-G", qid, 0, 30.0, extra={"bloco": "principal", "fase": 2}),
+            campaign.job("E0-G", qid, 0, 30.0, extra={"bloco": "repeticao", "fase": 2})]
+    camp_dir = str(tmp_path / "c")
+    campaign.write_plan(camp_dir, q, root, jobs, 4)
+    camp = campaign.Campaign(camp_dir)
+    for j in camp.plan:                         # records as written before the fix: no bloco
+        v = "NO-GO" if j["bloco"] == "principal" else "INCONCLUSIVO"
+        rec = {"job_id": j["job_id"], "query_id": qid, "metodo": "E0-G", "veredito": v, "T_neg_s": 1.0,
+               "T_qualquer_s": 1.0, "garantia": "enumeracao_completa" if v == "NO-GO" else None,
+               "papel": "medida"}
+        campaign._atomic_json(camp.result_path(j["job_id"]), rec)
+    runs = camp.collect_with_plan()
+    assert {r["bloco"] for r in runs} == {"principal", "repeticao"}
+    byq = A.by_query(runs)
+    assert byq[qid]["E0-G"]["veredito"] == "NO-GO"           # the original, whatever the plan order
+    with pytest.raises(RuntimeError):
+        A.by_query(runs + [dict(runs[0], bloco="principal") if runs[0]["bloco"] == "principal"
+                           else dict(runs[1], bloco="principal")])

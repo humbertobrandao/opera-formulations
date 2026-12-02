@@ -1065,7 +1065,8 @@ def cmd_final_plan(args) -> int:
 def cmd_final_report(args) -> int:
     from . import campaign, final_report
     camp = campaign.Campaign(args.campaign)
-    text = final_report.report(camp.info["consultas"], camp.collect(), args.out_dir, args.cutoff, reps=args.reps)
+    text = final_report.report(camp.info["consultas"], camp.collect_with_plan(), args.out_dir, args.cutoff,
+                               reps=args.reps)
     if camp.stopped():
         text = f"**Campaign stopped by a control:** {camp.stopped()}\n\n" + text
     with open(os.path.join(args.out_dir, "relatorio_final.md"), "w", encoding="utf-8") as fh:
