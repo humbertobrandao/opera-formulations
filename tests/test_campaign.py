@@ -212,3 +212,69 @@ def test_supervisor_waits_for_the_sessions_of_the_previous_campaign(tmp_path):
                           "--licenses", "x.lic"], capture_output=True, text=True, env=env, timeout=120)
     assert out.returncode == 0, out.stdout + out.stderr
     assert "waiting" in out.stdout and "Gurobi sessions of the previous campaign" in out.stdout
+
+
+def test_instance_cache_tolerates_a_concurrent_writer(tmp_path, monkeypatch):
+    """Two workers rebuilding the same instance (both PID 1 in their
+    containers, 28/11/2026): unique temporary names, and a concurrent replace
+    of identical bytes is harmless."""
+    from types import SimpleNamespace
+    from opf import canonical
+    from opf.instance import profiles_from_weights
+    import numpy as np
+    prof = profiles_from_weights(np.array([[0, 1], [1, 0], [1, 1]]), np.array([2, -1, 1]))
+    h = canonical.instance_hash(prof)
+    (tmp_path / "instances").mkdir()
+    camp = SimpleNamespace(dir=str(tmp_path))
+    cache = campaign.InstanceCache(camp, {})
+    q = {"hash_instancia": h}
+    real_replace = os.replace
+    calls = {"n": 0}
+
+    def racing_replace(src, dst):
+        calls["n"] += 1
+        if calls["n"] == 2:                 # the other worker already moved its file into place
+            os.remove(src)
+            raise FileNotFoundError(src)
+        return real_replace(src, dst)
+    monkeypatch.setattr(os, "replace", racing_replace)
+    cache._store("a", q, prof)
+    cache._store("b", q, prof)              # FileNotFoundError tolerated: the file is there, same hash
+    assert open(tmp_path / "instances" / (h + ".bin"), "rb").read() == canonical.to_bytes(prof)
+    names = set()
+    monkeypatch.setattr(os, "replace", lambda s_, d_: names.add(s_) or real_replace(s_, d_))
+    cache._store("c", q, prof)
+    cache._store("d", q, prof)
+    assert len(names) == 2                  # unique temporary names
+
+
+def test_orphaned_control_stops_the_campaign(tmp_path):
+    q, root = registry(tmp_path)
+    qs = [json.loads(line) for line in open(q)]
+    opened = [x for x in qs if x["classe_inicial"] == "aberta"][:1]
+    assert opened
+    camp_dir = str(tmp_path / "c")
+    first = [campaign.job("E0-G", opened[0]["query_id"], 0, 30.0, extra={"verdade_esperada": "NO-GO",
+                                                                         "deve_decidir": True})]
+    campaign.write_plan(camp_dir, q, root, [campaign.job("E0-G", opened[0]["query_id"], 0, 30.0)], 3, first=first)
+    camp = campaign.Campaign(camp_dir)
+    j = camp.plan[0]
+    assert j["papel"] == "controle" and camp.claim(j["job_id"], "L1", "t9")
+    # the container of t9 ended during the control (exit code 1); the restarted worker closes it
+    rc = campaign.run_worker(camp_dir, "t9", "cronometrada", "L1", False, last_exit=1)
+    assert rc == 0
+    rec = json.load(open(camp.result_path(j["job_id"])))
+    assert rec["falha"] == "processo_encerrado" and rec["controle_falhou"]
+    assert campaign.Campaign(camp_dir).stopped()
+    assert len(campaign.Campaign(camp_dir).collect()) == 1      # nothing else ran
+
+
+def test_no_temporary_name_is_built_from_the_pid():
+    """Every container runs its process as PID 1; temporary names must not use it."""
+    import pathlib
+    import re
+    src = pathlib.Path(campaign.__file__).parent
+    bad = [str(p) for p in src.rglob("*.py") if re.search(r"tmp\S*getpid|getpid\(\)\S*tmp", p.read_text())]
+    assert not bad, bad
+    a, b = campaign.unique_tmp("x"), campaign.unique_tmp("x")
+    assert a != b and a.startswith("x.tmp-")

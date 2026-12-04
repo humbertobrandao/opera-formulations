@@ -117,6 +117,8 @@ def by_query(runs: list[dict], methods=None, blocks=("principal", None)) -> dict
             continue
         if methods and r["metodo"] not in methods:
             continue
+        if r["metodo"] in out[r["query_id"]] and r.get("bloco") == "principal":
+            raise RuntimeError(f"two main-block runs of {r['metodo']} on {r['query_id']}")
         out[r["query_id"]][r["metodo"]] = r
     return out
 
