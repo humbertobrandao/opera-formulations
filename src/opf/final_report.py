@@ -28,7 +28,9 @@ def _pct(x):
 
 
 def report(queries_path: str, runs: list[dict], out_dir: str, cutoff: str | None = None,
-           bases=EVALUATION, reps: int = 300) -> str:
+           bases=EVALUATION, reps: int = 300, truth_runs: list[dict] | None = None) -> str:
+    """truth_runs: records of the truth pass (and of reruns), used only for
+    the truth events, never for coverage, frontier or comparisons."""
     raw = open(queries_path, "rb").read()
     import json
     Q = {q["query_id"]: q for q in map(json.loads, raw.decode().splitlines()) if q}
@@ -36,7 +38,7 @@ def report(queries_path: str, runs: list[dict], out_dir: str, cutoff: str | None
     timed = [r for r in runs if r.get("metodo") != "SONDA"]
     ctrl = [r for r in timed if r.get("papel") == "controle" or r.get("verdade_esperada")]
     main = [r for r in timed if r not in ctrl]
-    events = A.truth_events(main)
+    events = A.truth_events(main + [r for r in (truth_runs or []) if not r.get("verdade_esperada")])
     h_truth = A.write_jsonl(os.path.join(out_dir, "truth_events.jsonl"), events)
     h_q = hashlib.sha256(raw).hexdigest()
     cutoff = cutoff or datetime.date.today().isoformat()

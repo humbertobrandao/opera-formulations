@@ -1065,8 +1065,12 @@ def cmd_final_plan(args) -> int:
 def cmd_final_report(args) -> int:
     from . import campaign, final_report
     camp = campaign.Campaign(args.campaign)
+    truth_runs = []
+    for c in args.truth_campaigns:
+        truth_runs += campaign.Campaign(c).collect_with_plan()
+    os.makedirs(args.out_dir, exist_ok=True)
     text = final_report.report(camp.info["consultas"], camp.collect_with_plan(), args.out_dir, args.cutoff,
-                               reps=args.reps)
+                               reps=args.reps, truth_runs=truth_runs)
     if camp.stopped():
         text = f"**Campaign stopped by a control:** {camp.stopped()}\n\n" + text
     with open(os.path.join(args.out_dir, "relatorio_final.md"), "w", encoding="utf-8") as fh:
@@ -1133,6 +1137,74 @@ def cmd_restriction_check(args) -> int:
             say(tag, f"DIFFERS {Q[r['query_id']]['rotulos'][0]}: integer rule {kept}, recorded {r['positivos_mantidos']}")
     say(tag, f"{'PASS' if seen and not bad else 'FAIL'} {seen} D-sub-R record(s) checked, {bad} difference(s)")
     return 0 if seen and not bad else 1
+
+
+def cmd_dev_plan(args) -> int:
+    """Section 11.11: the development block in the frozen configuration."""
+    from . import campaign, final_plan
+    from .registry import read_jsonl
+    tag = "dev-plan"
+    qs = final_plan.development_registry(read_jsonl(args.frontier_queries), read_jsonl(args.pilot_queries))
+    text = "".join(json.dumps(q, sort_keys=True, ensure_ascii=True) + "\n" for q in qs)
+    front = campaign.Campaign(args.frontier_campaign)
+    ctrl_ids = front.info.get("controles") or []
+    truth = {r["query_id"]: r["verdade_esperada"] for r in front.collect() if r.get("verdade_esperada")}
+    allq = {q["query_id"]: q for q in read_jsonl(front.info["consultas"])}
+    ctrl = [allq[i] for i in ctrl_ids if i in allq and i in truth]
+    if os.path.exists(args.registry):
+        if open(args.registry, encoding="utf-8").read() != text:
+            say(tag, f"FAIL {args.registry} exists with other content; it is never overwritten")
+            return 1
+    else:
+        os.makedirs(os.path.dirname(args.registry) or ".", exist_ok=True)
+        with open(args.registry, "w", encoding="utf-8") as fh:
+            fh.write(text)
+    first, measured = final_plan.main_jobs(qs, ctrl, truth, args.budget, args.order_seed, repetition_share=0.0,
+                                           block="desenvolvimento")
+    campaign.write_plan(args.out, args.registry, ".", measured, args.order_seed, first=first,
+                        meta={"tipo": "bloco_desenvolvimento", "controles": ctrl_ids, "metodos": list(final_plan.MAIN)})
+    small = sum(int(q["m"]) <= 32 for q in qs)
+    say(tag, f"{len(qs)} open development queries ({small} with m <= 32, {len(qs) - small} with m = 50 or 100); "
+             f"{len(first)} control job(s), {len(measured)} job(s) written to {args.out}")
+    return 0
+
+
+def cmd_truth_pass_plan(args) -> int:
+    """Section 11.10: E0-G without the 600 s limit, outside the clock, increasing m."""
+    from . import campaign, final_plan
+    from .registry import read_jsonl
+    tag = "truth-pass-plan"
+    camp = campaign.Campaign(args.campaign)
+    Q = {q["query_id"]: q for q in read_jsonl(camp.info["consultas"])}
+    jobs = final_plan.truth_pass_jobs(Q, camp.collect_with_plan(), args.budget)
+    by_m = {}
+    for j in jobs:
+        m = int(Q[j["query_id"]]["m"])
+        by_m[m] = by_m.get(m, 0) + 1
+    campaign.write_plan(args.out, camp.info["consultas"], ".", jobs, 0, keep_order=True,
+                        meta={"tipo": "passada_de_verdade", "origem": args.campaign})
+    say(tag, f"{len(jobs)} open P/R quer(ies) with m <= {final_plan.TRUTH_PASS_MAX_M} and unknown truth, by m "
+             f"{dict(sorted(by_m.items()))}; written to {args.out} (increasing m)")
+    return 0
+
+
+def cmd_rerun_plan(args) -> int:
+    """Rerun given jobs of a campaign in a new campaign (controls stay controls)."""
+    from . import campaign
+    tag = "rerun-plan"
+    camp = campaign.Campaign(args.campaign)
+    keep = set(args.jobs)
+    sel = [j for j in camp.plan if j["job_id"] in keep]
+    if len(sel) != len(keep):
+        say(tag, "FAIL some job ids are not in the plan")
+        return 1
+    strip = lambda j: {k: v for k, v in j.items() if k not in ("job_id", "ordem")}
+    first = [dict(strip(j), origem=j["job_id"]) for j in sel if j["papel"] == "controle"]
+    meas = [dict(strip(j), origem=j["job_id"]) for j in sel if j["papel"] != "controle"]
+    campaign.write_plan(args.out, camp.info["consultas"], camp.info.get("raiz_registros", "."), meas, 0, first=first,
+                        meta={"tipo": "repeticao_de_jobs", "origem": args.campaign, "jobs": sorted(keep)})
+    say(tag, f"{len(first)} control job(s) and {len(meas)} job(s) of {args.campaign} written to {args.out}")
+    return 0
 
 
 def cmd_methods_report(args) -> int:
@@ -1507,6 +1579,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--out-dir", default="results/avaliacao/relatorio")
     p.add_argument("--cutoff", default=None, help="cut-off date of the analysis (YYYY-MM-DD)")
     p.add_argument("--reps", type=int, default=1000)
+    p.add_argument("--truth-campaigns", nargs="*", default=[], help="campaigns used only for truth events")
     p = sub.add_parser("reference-diagnostic-plan", help="diagnostic of the reference P3, P3+, M-max (Section 10.9)")
     p.add_argument("--queries", default="results/fronteira/queries_medidas.jsonl")
     p.add_argument("--out", required=True)
@@ -1519,6 +1592,22 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--out", default="results/fronteira/diagnostico_referencia.md")
     p = sub.add_parser("restriction-check", help="test 33 (e): integer rule against the recorded D-sub-R runs")
     p.add_argument("--campaign", default="results/campaigns/fronteira")
+    p = sub.add_parser("dev-plan", help="development block in the frozen configuration (Section 11.11)")
+    p.add_argument("--frontier-queries", default="results/fronteira/queries_medidas.jsonl")
+    p.add_argument("--pilot-queries", default="results/pilot/queries.jsonl")
+    p.add_argument("--frontier-campaign", default="results/campaigns/fronteira")
+    p.add_argument("--registry", default="results/desenvolvimento/queries.jsonl")
+    p.add_argument("--out", required=True)
+    p.add_argument("--order-seed", type=int, required=True)
+    p.add_argument("--budget", type=float, default=600.0)
+    p = sub.add_parser("truth-pass-plan", help="truth pass: E0-G without the 600 s limit (Section 11.10)")
+    p.add_argument("--campaign", required=True)
+    p.add_argument("--out", required=True)
+    p.add_argument("--budget", type=float, default=30 * 86400.0)
+    p = sub.add_parser("rerun-plan", help="rerun given jobs of a campaign in a new campaign")
+    p.add_argument("--campaign", required=True)
+    p.add_argument("--jobs", nargs="+", required=True)
+    p.add_argument("--out", required=True)
     p = sub.add_parser("pilot-report", help="coverage, reference, conflicts, cost and gates of the pilot")
     p.add_argument("--campaign", required=True)
     p.add_argument("--queries", default="results/pilot/queries.jsonl")
@@ -1544,7 +1633,8 @@ def main(argv: list[str] | None = None) -> int:
             "frontier-plan": cmd_frontier_plan, "frontier-report": cmd_frontier_report,
             "final-screen-plan": cmd_final_screen_plan, "final-plan": cmd_final_plan,
             "final-report": cmd_final_report, "reference-diagnostic-plan": cmd_reference_diagnostic_plan,
-            "reference-diagnostic-report": cmd_reference_diagnostic_report, "restriction-check": cmd_restriction_check}[args.command](args)
+            "reference-diagnostic-report": cmd_reference_diagnostic_report, "restriction-check": cmd_restriction_check,
+            "dev-plan": cmd_dev_plan, "truth-pass-plan": cmd_truth_pass_plan, "rerun-plan": cmd_rerun_plan}[args.command](args)
 
 
 if __name__ == "__main__":

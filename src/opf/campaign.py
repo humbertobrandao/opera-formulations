@@ -57,7 +57,8 @@ TIMED_METHODS = GUROBI_METHODS | {"D-sub", "D-sub-BR0", "D-sub-sem-poda", "CP-SA
                                    "M2-RELINK", "M2-JENSEN", "M3-EDITS", "M3-PORTFOLIO",
                                    "M3-PAIRING", "M4-PAIRJ", "M5-LIFT", "M5-BALL3", "D-sub-SPARSE",
                                    "SMOOTH-OPF", "E0-T", "E0-G", "D-sub-R", "PORT"}
-UNTIMED_METHODS = {"E0", "POOL-arvores", "POOL-heterogeneo", "SCREEN", "DIAG-RAIZ", "DIAG-ESTRUTURA", "SONDA"}
+UNTIMED_METHODS = {"E0", "POOL-arvores", "POOL-heterogeneo", "SCREEN", "DIAG-RAIZ", "DIAG-ESTRUTURA", "SONDA",
+                   "E0-G-V"}
 STOP_FILE = "STOP"
 WAIT = {"_esperar": True}
 
@@ -99,14 +100,16 @@ def job(method: str, query_id: str, seed: int, budget: float, papel: str = "medi
 
 
 def write_plan(camp: str, queries_path: str, root: str, measured: list[dict], order_seed: int,
-               load: list[dict] | None = None, meta: dict | None = None, first: list[dict] | None = None) -> dict:
+               load: list[dict] | None = None, meta: dict | None = None, first: list[dict] | None = None,
+               keep_order: bool = False) -> dict:
     """Draw the order of the measured jobs (seed recorded), append the load jobs
     after them, and write campaign.json and plan.jsonl once. The jobs in first
     (controls, papel 'controle') come before everything, in the given order."""
     os.makedirs(camp, exist_ok=False)
     for sub in ("claims", "runs", "instances"):
         os.makedirs(os.path.join(camp, sub))
-    perm = np.random.default_rng(order_seed).permutation(len(measured)) if measured else []
+    perm = (np.arange(len(measured)) if keep_order else np.random.default_rng(order_seed).permutation(len(measured))) \
+        if measured else []
     jobs = ([dict(j, papel="controle") for j in (first or [])] + [dict(measured[int(i)]) for i in perm]
             + [dict(j) for j in (load or [])])
     for k, j in enumerate(jobs):
@@ -464,9 +467,10 @@ def run_worker(camp_dir: str, worker: str, worker_class: str, launch: str, use_g
                                                     seed=int(j["semente"]), time_limit=j["orcamento_s"] / 2)
                 rec = {"metodo": "SONDA", "query_id": j["query_id"], "veredito": None, "sonda": out}
                 rec.update(runner.provenance())
-            elif j["metodo"] == "E0-G":
+            elif j["metodo"] in ("E0-G", "E0-G-V"):        # E0-G-V: truth pass, outside the clock
                 from . import frontier
                 rec = frontier.timed_e0g(prof, q, j["orcamento_s"])
+                rec["metodo"] = j["metodo"]
                 rec.update(runner.provenance())
             elif j["metodo"] == "PORT":
                 from . import frontier

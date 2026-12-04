@@ -36,7 +36,8 @@ def cells(datasets=EVALUATION):
         yield c
 
 
-def main_jobs(queries: list[dict], controls: list[dict], truth: dict, budget: float, seed: int):
+def main_jobs(queries: list[dict], controls: list[dict], truth: dict, budget: float, seed: int,
+              repetition_share: float = REPETITION_SHARE, block: str = "principal"):
     """(controls, jobs): the jobs carry "fase" (1 = core, 2 = descriptive) and
     "bloco" (principal or repeticao); the order inside each phase is drawn by
     campaign.write_plan with the same seed, after the phases are laid out."""
@@ -55,8 +56,8 @@ def main_jobs(queries: list[dict], controls: list[dict], truth: dict, budget: fl
             for mth in methods:
                 if mth == "E0-G" and int(q["m"]) > E0G_MAX_M:
                     continue
-                jobs.append(campaign.job(mth, q["query_id"], 0, budget, extra={"bloco": "principal", "fase": phase}))
-        k = int(round(REPETITION_SHARE * len(jobs)))
+                jobs.append(campaign.job(mth, q["query_id"], 0, budget, extra={"bloco": block, "fase": phase}))
+        k = int(round(repetition_share * len(jobs)))
         picks = sorted(rng.choice(len(jobs), size=k, replace=False)) if k else []
         rep = []
         for i in picks:
@@ -136,3 +137,29 @@ def reference_report(queries: dict, runs: list[dict]) -> str:
                 "(a parameter, a model or a stop that differs from Section 8.4) goes back to Humberto before the "
                 "screening."]
     return "\n".join(out) + "\n"
+
+
+def development_registry(frontier_queries: list[dict], pilot_queries: list[dict]) -> list[dict]:
+    """Section 11.11: the open queries of the two frozen development registries,
+    the frontier pilot (m from 20 to 32) and the pilot (m = 50 and 100)."""
+    out = {q["query_id"]: q for q in frontier_queries if q["classe_inicial"] == "aberta"}
+    for q in pilot_queries:
+        if q["classe_inicial"] == "aberta" and int(q["m"]) in (50, 100):
+            out.setdefault(q["query_id"], q)
+    return [out[k] for k in sorted(out)]
+
+
+TRUTH_PASS_MAX_M = 28
+TRUTH_PASS_BUDGET = 30 * 86400.0          # seconds; the pass has no 600 s limit (Section 11.10)
+
+
+def truth_pass_jobs(queries: dict, runs: list[dict], budget: float = TRUTH_PASS_BUDGET):
+    """Section 11.10: E0-G without the 600 s limit on every open P and R query
+    with m <= 28 whose truth is unknown after the block, in increasing m."""
+    from . import analysis as A
+    from . import campaign
+    truth = A.truth_of(A.truth_events([r for r in runs if not r.get("verdade_esperada")]))
+    sel = [q for q in queries.values() if q["classe_inicial"] == "aberta" and q["representacao"] in ("P", "R")
+           and int(q["m"]) <= TRUTH_PASS_MAX_M and q["query_id"] not in truth]
+    sel.sort(key=lambda q: (int(q["m"]), q["base"], q["representacao"], q["query_id"]))
+    return [campaign.job("E0-G-V", q["query_id"], 0, budget, extra={"bloco": "passada_de_verdade"}) for q in sel]
