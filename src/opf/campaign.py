@@ -57,7 +57,8 @@ TIMED_METHODS = GUROBI_METHODS | {"D-sub", "D-sub-BR0", "D-sub-sem-poda", "CP-SA
                                    "M2-RELINK", "M2-JENSEN", "M3-EDITS", "M3-PORTFOLIO",
                                    "M3-PAIRING", "M4-PAIRJ", "M5-LIFT", "M5-BALL3", "D-sub-SPARSE",
                                    "SMOOTH-OPF", "E0-T", "E0-G", "D-sub-R", "PORT"}
-UNTIMED_METHODS = {"E0", "POOL-arvores", "POOL-heterogeneo", "SCREEN", "DIAG-RAIZ", "DIAG-ESTRUTURA", "SONDA"}
+UNTIMED_METHODS = {"E0", "POOL-arvores", "POOL-heterogeneo", "SCREEN", "DIAG-RAIZ", "DIAG-ESTRUTURA", "SONDA",
+                   "E0-G-V"}
 STOP_FILE = "STOP"
 WAIT = {"_esperar": True}
 
@@ -71,8 +72,16 @@ def _write_once(path: str, text: str) -> None:
         fh.write(text)
 
 
+def unique_tmp(path: str) -> str:
+    """Temporary name for an atomic write. Never built from the PID: every
+    container runs its worker as PID 1, so the PID does not tell two workers
+    apart (control j00001 of the main block, 28/11/2026)."""
+    import uuid
+    return f"{path}.tmp-{uuid.uuid4().hex}"
+
+
 def _atomic_json(path: str, rec: dict) -> None:
-    tmp = path + f".tmp{os.getpid()}"
+    tmp = unique_tmp(path)
     with open(tmp, "w", encoding="utf-8") as fh:
         json.dump(rec, fh, sort_keys=True, ensure_ascii=True)
         fh.flush()
@@ -91,14 +100,16 @@ def job(method: str, query_id: str, seed: int, budget: float, papel: str = "medi
 
 
 def write_plan(camp: str, queries_path: str, root: str, measured: list[dict], order_seed: int,
-               load: list[dict] | None = None, meta: dict | None = None, first: list[dict] | None = None) -> dict:
+               load: list[dict] | None = None, meta: dict | None = None, first: list[dict] | None = None,
+               keep_order: bool = False) -> dict:
     """Draw the order of the measured jobs (seed recorded), append the load jobs
     after them, and write campaign.json and plan.jsonl once. The jobs in first
     (controls, papel 'controle') come before everything, in the given order."""
     os.makedirs(camp, exist_ok=False)
     for sub in ("claims", "runs", "instances"):
         os.makedirs(os.path.join(camp, sub))
-    perm = np.random.default_rng(order_seed).permutation(len(measured)) if measured else []
+    perm = (np.arange(len(measured)) if keep_order else np.random.default_rng(order_seed).permutation(len(measured))) \
+        if measured else []
     jobs = ([dict(j, papel="controle") for j in (first or [])] + [dict(measured[int(i)]) for i in perm]
             + [dict(j) for j in (load or [])])
     for k, j in enumerate(jobs):
@@ -230,6 +241,21 @@ class Campaign:
             by[k] = (tot + 1, fin + (j["job_id"] in done))
         return {f"{p}/{c}": {"total": t, "feitos": f} for (p, c), (t, f) in sorted(by.items())}
 
+    def collect_with_plan(self) -> list[dict]:
+        """collect() with the plan fields every analysis needs (bloco, fase)
+        copied from the plan by job_id: the run records of the main block
+        launched on 28/11/2026 do not carry them, and without them a
+        repetition would be read as an original run."""
+        plan = {j["job_id"]: j for j in self.plan}
+        out = []
+        for r in self.collect():
+            j = plan.get(r.get("job_id"), {})
+            for k in ("bloco", "fase"):
+                if r.get(k) is None and j.get(k) is not None:
+                    r[k] = j[k]
+            out.append(r)
+        return out
+
     def collect(self) -> list[dict]:
         """The records of the finished jobs, in plan order."""
         out = []
@@ -277,10 +303,14 @@ class InstanceCache:
     def _store(self, qid: str, q: dict, prof):
         from . import canonical
         path = os.path.join(self.camp.dir, "instances", q["hash_instancia"] + ".bin")
-        tmp = path + f".tmp{os.getpid()}"
+        tmp = unique_tmp(path)
         if canonical.write(prof, tmp) != q["hash_instancia"]:
             raise RuntimeError(f"rebuilt instance of {qid} differs from the registry")
-        os.replace(tmp, path)
+        try:
+            os.replace(tmp, path)          # identical bytes: the last writer wins harmlessly
+        except FileNotFoundError:
+            if not (os.path.exists(path) and hashlib.sha256(open(path, "rb").read()).hexdigest() == q["hash_instancia"]):
+                raise
         if len(self.profiles) > 8:
             self.profiles.pop(next(iter(self.profiles)))
         self.profiles[qid] = (prof, path)
@@ -324,9 +354,16 @@ def run_worker(camp_dir: str, worker: str, worker_class: str, launch: str, use_g
     for jid, c in camp.claims(launch).items():
         if c.get("trabalhador") == worker and jid not in done:
             j = next(x for x in camp.plan if x["job_id"] == jid)
-            _atomic_json(camp.result_path(jid), _orphan_record(j, worker, last_exit))
+            rec = _orphan_record(j, worker, last_exit)
+            if j.get("papel") == "controle":
+                rec["verdade_esperada"] = j.get("verdade_esperada")
+                rec["controle_falhou"] = check_control(j, rec) or f"failure {rec['falha']}"
+            _atomic_json(camp.result_path(jid), rec)
             say(tag, f"{jid} {j['metodo']} closed as INCONCLUSIVO (container ended during the run, "
                      f"exit code {last_exit})")
+            if rec.get("controle_falhou"):     # a control that never finished is a failed control
+                camp.stop(f"{jid} {j['metodo']} {j['query_id']}: {rec['controle_falhou']}")
+                say(tag, f"CONTROL FAILED, campaign stopped: {rec['controle_falhou']}")
     t0 = time.perf_counter()
     session, verifier = None, None
     mine = [j for j in camp.plan if j["classe"] == worker_class]
@@ -430,9 +467,10 @@ def run_worker(camp_dir: str, worker: str, worker_class: str, launch: str, use_g
                                                     seed=int(j["semente"]), time_limit=j["orcamento_s"] / 2)
                 rec = {"metodo": "SONDA", "query_id": j["query_id"], "veredito": None, "sonda": out}
                 rec.update(runner.provenance())
-            elif j["metodo"] == "E0-G":
+            elif j["metodo"] in ("E0-G", "E0-G-V"):        # E0-G-V: truth pass, outside the clock
                 from . import frontier
                 rec = frontier.timed_e0g(prof, q, j["orcamento_s"])
+                rec["metodo"] = j["metodo"]
                 rec.update(runner.provenance())
             elif j["metodo"] == "PORT":
                 from . import frontier
@@ -485,7 +523,7 @@ def run_worker(camp_dir: str, worker: str, worker_class: str, launch: str, use_g
             rec.update({"job_id": j["job_id"], "ordem_plano": j["ordem"], "papel": j["papel"],
                         "trabalhador": worker, "licenca": lic if j["gurobi"] else None,
                         "inicio": start, "fim": now(), "lancamento": launch,
-                        "orcamento_s": j["orcamento_s"]})
+                        "orcamento_s": j["orcamento_s"], "bloco": j.get("bloco"), "fase": j.get("fase")})
             if j["papel"] == "controle":
                 rec["verdade_esperada"] = j.get("verdade_esperada")
                 bad = check_control(j, rec)

@@ -440,3 +440,74 @@ def test_go_by_representation_paired_by_cell():
     assert g["uniao"]["GO_so_fora_de_B"] == 2
     op = A.go_by_representation(qs, truth, byq, operational=True)
     assert op["por_representacao"]["R"]["GO"] == 0                    # the E0-G GO came after 600 s
+
+
+def test_repetitions_never_replace_the_original(tmp_path):
+    """Section 9.5: a repetition never replaces the original run. The records of
+    the main block launched on 28/11/2026 do not carry 'bloco'; the plan does."""
+    from opf import campaign
+    from test_campaign import registry
+    q, root = registry(tmp_path)
+    qs = [json.loads(line) for line in open(q)]
+    qid = next(x for x in qs if x["classe_inicial"] == "aberta")["query_id"]
+    jobs = [campaign.job("E0-G", qid, 0, 30.0, extra={"bloco": "principal", "fase": 2}),
+            campaign.job("E0-G", qid, 0, 30.0, extra={"bloco": "repeticao", "fase": 2})]
+    camp_dir = str(tmp_path / "c")
+    campaign.write_plan(camp_dir, q, root, jobs, 4)
+    camp = campaign.Campaign(camp_dir)
+    for j in camp.plan:                         # records as written before the fix: no bloco
+        v = "NO-GO" if j["bloco"] == "principal" else "INCONCLUSIVO"
+        rec = {"job_id": j["job_id"], "query_id": qid, "metodo": "E0-G", "veredito": v, "T_neg_s": 1.0,
+               "T_qualquer_s": 1.0, "garantia": "enumeracao_completa" if v == "NO-GO" else None,
+               "papel": "medida"}
+        campaign._atomic_json(camp.result_path(j["job_id"]), rec)
+    runs = camp.collect_with_plan()
+    assert {r["bloco"] for r in runs} == {"principal", "repeticao"}
+    byq = A.by_query(runs)
+    assert byq[qid]["E0-G"]["veredito"] == "NO-GO"           # the original, whatever the plan order
+    with pytest.raises(RuntimeError):
+        A.by_query(runs + [dict(runs[0], bloco="principal") if runs[0]["bloco"] == "principal"
+                           else dict(runs[1], bloco="principal")])
+
+
+def test_development_registry_and_truth_pass_selection():
+    from opf import final_plan
+    lab = lambda m, rep: f"german s0 m={m} {rep} D=1000 rho=20 FN"
+    front = [Q("f20", [lab(20, "P")]), Q("f28", [lab(28, "R")]), Q("f30", [lab(30, "P")]),
+             Q("fgo", [lab(22, "P")], cls="GO_imediato")]
+    pilot = [Q("p50", [lab(50, "P")]), Q("p20", [lab(20, "R")]), Q("p100", [lab(100, "B")])]
+    reg = final_plan.development_registry(front, pilot)
+    assert [q["query_id"] for q in reg] == ["f20", "f28", "f30", "p100", "p50"]
+    queries = {q["query_id"]: q for q in front + [Q("f24", [lab(24, "R")]), Q("b20", [lab(20, "B")])]}
+    runs = [R("f20", "D-sub-R", "NO-GO", T=5.0, status_verificador="VALIDO", g="prova_conferida", bloco="principal"),
+            R("f28", "D-sub-R", "INCONCLUSIVO", bloco="principal"),
+            R("f24", "P3", "NO-GO", T=3.0, g="reportado", bloco="principal")]     # a solver report is no truth
+    jobs = final_plan.truth_pass_jobs(queries, runs)
+    assert [j["query_id"] for j in jobs] == ["f24", "f28"]                      # m <= 28, P/R, unknown, by m
+    assert all(j["metodo"] == "E0-G-V" and j["classe"] == "nao_cronometrada" for j in jobs)
+
+
+def test_truth_pass_and_rerun_campaigns(tmp_path):
+    import subprocess
+    import sys
+    from opf import campaign
+    from test_campaign import registry, worker_cmd
+    q, root = registry(tmp_path)
+    qs = [json.loads(line) for line in open(q)]
+    opened = [x for x in qs if x["classe_inicial"] == "aberta"][:3]
+    jobs = [campaign.job("E0-G-V", x["query_id"], 0, 60.0, extra={"bloco": "passada_de_verdade"}) for x in opened]
+    camp_dir = str(tmp_path / "v")
+    campaign.write_plan(camp_dir, q, root, jobs, 0, keep_order=True)
+    assert [j["query_id"] for j in campaign.Campaign(camp_dir).plan] == [x["query_id"] for x in opened]
+    p = subprocess.run(worker_cmd(camp_dir, "u0", "L1", "nao_cronometrada"), capture_output=True, text=True,
+                       timeout=600)
+    assert p.returncode == 0, p.stdout + p.stderr
+    recs = campaign.Campaign(camp_dir).collect()
+    assert len(recs) == 3 and all(r["metodo"] == "E0-G-V" and r["veredito"] in ("GO", "NO-GO") for r in recs)
+    ev = A.truth_events(recs)
+    assert {e["query_id"] for e in ev} == {x["query_id"] for x in opened}
+    out = subprocess.run([sys.executable, "-m", "opf", "rerun-plan", "--campaign", camp_dir, "--jobs", "j00001",
+                          "--out", str(tmp_path / "r")], capture_output=True, text=True)
+    assert out.returncode == 0, out.stdout + out.stderr
+    rp = campaign.Campaign(str(tmp_path / "r")).plan
+    assert len(rp) == 1 and rp[0]["origem"] == "j00001" and rp[0]["query_id"] == opened[1]["query_id"]
