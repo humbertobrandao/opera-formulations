@@ -34,6 +34,7 @@ tools/campaign.py          campaign supervisor on the host: long-lived workers p
 tools/status.sh            is anything still running, campaign progress, last log lines
 tools/repo_check.py        compliance checker (run before and after each campaign)
 tools/repo_check_selftest.py
+NAMES.md                   campaign labels (field metodo) and the method names used in the paper
 src/opf/                   package (python -m opf ...)
 tests/                     test suite, run by every image build
 data/raw/                  raw inputs, never committed
