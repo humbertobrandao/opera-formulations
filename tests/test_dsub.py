@@ -272,3 +272,70 @@ def test_8_doubled_example_d_sub_part(tmp_path):
     assert enumerate_all(prof).optimum.value == 0 and h_par(PairState(prof))[0] == 2
     r, status, _ = prove(prof, 1, str(tmp_path))
     assert r.verdict == "NO-GO" and status == "VALIDO"
+
+
+def test_16_four_ablations_of_specification_011(tmp_path):
+    """Section 5.6 (011): each ablation changes one thing from D-sub-R and keeps
+    the answers; without pruning no 'par' leaf and no regional augment; flow from
+    zero never starts from an inherited flow; without the restriction every
+    positive is kept; every NO-GO certificate is VALIDO."""
+    from opf.campaign import ablation_configs
+    cfgs = ablation_configs()
+    assert set(cfgs) == {"D-sub-R-sem-poda", "D-sub-R-fluxo-zero", "D-sub-BR0", "D-sub-R-BR1"}
+    work = dsub.DsubConfig("BR0", restrict=1.4)
+    rng = np.random.default_rng(1611)
+    seen_open = inherited = 0
+    for k in range(400):
+        if seen_open >= 25:
+            break
+        prof = random_profiles(rng, max_m=8, max_n=14, top=6, max_w=4)
+        u = enumerate_all(prof).optimum.value
+        for K in (u - 1, u):
+            s, ref = dsub.decide(prof, K, config=work)
+            if s.classe_inicial != "aberta":
+                continue
+            seen_open += 1
+            inherited += ref.inherited_flows
+            for name, cfg in cfgs.items():
+                r, status, _ = prove(prof, K, str(tmp_path), cfg, name=f"a{k}{K}{name}")
+                assert r.verdict == ref.verdict, (name, K, u)
+                if r.verdict == "NO-GO":
+                    assert status == "VALIDO", name
+                if name == "D-sub-R-sem-poda":
+                    assert r.leaves["par"] == 0 and r.augments_kept == 0 and r.augments_probe == 0
+                if name == "D-sub-R-fluxo-zero":
+                    assert r.inherited_flows == 0
+                if name == "D-sub-BR0" and r.positives_kept >= 0:
+                    assert r.positives_kept == prof.positive.size
+    assert seen_open >= 10 and inherited > 0        # the working configuration does inherit flows
+    with pytest.raises(ValueError):
+        dsub.DsubConfig("BR1", restrict=1.4, inherit_flow=False)
+    with pytest.raises(ValueError):
+        dsub.DsubConfig("BR0", pair_pruning=False, inherit_flow=False)
+
+
+def test_root_certificate_of_an_immediate_no_go_is_valid(tmp_path):
+    """Section 11.9: on a query whose global flow reaches the target, the D-sub
+    without restriction closes at the root with one 'par' leaf, VALIDO."""
+    from opf.screening import screen
+    rng = np.random.default_rng(911)
+    found = 0
+    for k in range(400):
+        prof = random_profiles(rng, max_m=7, max_n=10)
+        u = enumerate_all(prof).optimum.value
+        for K in (u, u + 1, prof.h_free - 1):
+            if screen(prof, K, 200, 0).classe_inicial != "NO-GO_imediato":
+                continue
+            inst = os.path.join(tmp_path, f"r{k}{K}.bin")
+            h = canonical.write(prof, inst)
+            qpath = os.path.join(tmp_path, f"r{k}{K}-q.jsonl")
+            with open(qpath, "w") as fh:
+                fh.write(json.dumps({"query_id": f"r{k}", "hash_instancia": h, "K": int(K)}) + "\n")
+            cert = os.path.join(tmp_path, f"r{k}{K}.cert.jsonl")
+            r = dsub.run(prof, K, None, dsub.DsubConfig("BR0"), certificate=cert, query_id=f"r{k}", hash_instancia=h)
+            assert r.verdict == "NO-GO" and r.leaves == {"exato": 0, "int": 0, "par": 1} and r.nodes == 0
+            assert verify(inst, qpath, cert)["status"] == "VALIDO"
+            found += 1
+        if found >= 8:
+            break
+    assert found >= 8

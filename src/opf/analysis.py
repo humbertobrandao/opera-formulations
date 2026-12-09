@@ -58,7 +58,8 @@ def fields(q: dict) -> dict:
 def nogo(r: dict | None, limit: float = LIMIT) -> bool:
     if not r or r.get("veredito") != "NO-GO" or r.get("T_neg_s") is None or r["T_neg_s"] > limit:
         return False
-    if (r.get("metodo") or "").startswith("D-sub") and r.get("status_verificador") not in (None, "VALIDO"):
+    if ((r.get("metodo") or "").startswith("D-sub") or r.get("metodo") == "CERT-RAIZ") \
+            and r.get("status_verificador") not in (None, "VALIDO"):
         return False
     return True
 

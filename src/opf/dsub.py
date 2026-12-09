@@ -26,6 +26,10 @@ Ablation 'sem poda regional' (Section 5.6): step d never closes a region and no
 regional flow is computed anywhere (also not in the preparation); it requires
 BR0, since BR1 computes flows in the children.
 
+Ablation 'fluxo do zero' (specification 011, Section 5.6): every regional flow
+of step d starts from the zero flow instead of the flow inherited from the
+parent; the root still computes the flow of the cube (preparation).
+
 Implementation rules fixed here (recorded in CAMPAIGN.md): with BR0 the child
 x_j = 0 is visited first; with BR1 ties between the two children go to x_j = 0.
 """
@@ -57,6 +61,7 @@ class DsubConfig:
     engine: str = "dense"             # "dense" (pair matrix) or "sparse" (opf.dsub_sparse)
     restrict: float = 0.0             # D-sub-R: keep the positives of lowest mean score whose
                                       # capacity reaches restrict * tau (integer test); 0 keeps all
+    inherit_flow: bool = True         # False: ablation 'flow from zero' (every regional flow starts at zero)
 
     def __post_init__(self):
         if self.branching not in ("BR1", "BR0"):
@@ -69,12 +74,15 @@ class DsubConfig:
             raise ValueError("the ablation without regional pair pruning uses BR0")
         if self.restrict and (self.restrict < 1.0 or self.engine != "dense"):
             raise ValueError("the restriction of positives needs restrict >= 1 and the dense engine")
+        if not self.inherit_flow and (self.engine != "dense" or not self.pair_pruning or self.branching != "BR0"):
+            raise ValueError("the ablation 'flow from zero' uses the dense engine, BR0 and pair pruning")
 
     @property
     def name(self) -> str:
         return (f"{self.branching}" + ("" if self.pair_pruning else "-sem-poda-par")
                 + ("-sparse" if self.engine == "sparse" else "")
-                + (f"-R{self.restrict:g}" if self.restrict else ""))
+                + (f"-R{self.restrict:g}" if self.restrict else "")
+                + ("" if self.inherit_flow else "-fluxo-zero"))
 
 
 def restricted_positives(prof: Profiles, K: int, factor) -> np.ndarray:
@@ -118,6 +126,7 @@ class DsubResult:
     pairs_bytes: int = 0
     incumbent: int = -1
     positives_kept: int = -1              # positive profiles in the pair matrix (D-sub-R)
+    inherited_flows: int = 0              # regional flows started from a nonzero inherited flow
 
 
 class _Found(Exception):
@@ -296,6 +305,10 @@ def run(prof: Profiles, K: int, witness: Rule | None, config: DsubConfig = DsubC
         arcs, flow_nz = None, empty
         if config.pair_pruning:
             arcs = flow.Arcs(st.forced_keys(), P, Q)
+            if not config.inherit_flow:
+                inherited = empty                 # ablation 'flow from zero'
+            if inherited[0].size:
+                res.inherited_flows += 1
             g = arcs.inherit(*inherited)
             out = flow_to_target(arcs, g)
             res.augments_kept += out.paths

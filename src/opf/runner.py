@@ -122,7 +122,7 @@ def timed_dsub(prof, query: dict, instance_path: str, queries_path: str, hash_co
            "orcamento_s": budget, "nos": res.nodes, "folhas_exato": res.leaves["exato"],
            "folhas_int": res.leaves["int"], "folhas_par": res.leaves["par"],
            "folhas_por_profundidade": {str(k): v for k, v in sorted(res.leaves_by_depth.items())},
-           "positivos_mantidos": res.positives_kept,
+           "positivos_mantidos": res.positives_kept, "fluxos_herdados": res.inherited_flows,
            "aumentos_preservados": res.augments_kept, "aumentos_sondagem": res.augments_probe,
            "buscas_residuais": res.residual_searches, "incumbente": res.incumbent,
            "regra_GO": None if res.rule is None else {"x": list(res.rule.x), "t": res.rule.t, "V": res.rule.value},

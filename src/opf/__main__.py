@@ -1188,6 +1188,42 @@ def cmd_truth_pass_plan(args) -> int:
     return 0
 
 
+def cmd_ablation_plan(args) -> int:
+    """Section 11.2: the four ablations, with the controls of the main block."""
+    from . import campaign, final_plan
+    from .registry import read_jsonl
+    tag = "ablation-plan"
+    camp = campaign.Campaign(args.campaign)
+    Q = {q["query_id"]: q for q in read_jsonl(camp.info["consultas"])}
+    ctrl_jobs = [j for j in camp.plan if j.get("papel") == "controle" and j.get("verdade_esperada")]
+    truth = {j["query_id"]: j["verdade_esperada"] for j in ctrl_jobs}
+    controls = [Q[k] for k in dict.fromkeys(j["query_id"] for j in ctrl_jobs)]
+    first, jobs = final_plan.ablation_jobs(Q, controls, truth, args.budget)
+    campaign.write_plan(args.out, camp.info["consultas"], ".", jobs, args.order_seed, first=first,
+                        meta={"tipo": "ablacoes", "origem": args.campaign, "metodos": sorted(campaign.ABLATION_METHODS)})
+    by_m = {}
+    for j in jobs:
+        m = int(Q[j["query_id"]]["m"])
+        by_m[m] = by_m.get(m, 0) + 1
+    say(tag, f"{len(jobs) // 4} open P/R quer(ies) x 4 ablations = {len(jobs)} job(s), by m {dict(sorted(by_m.items()))}; "
+             f"{len(first)} control job(s); written to {args.out}")
+    return 0
+
+
+def cmd_root_cert_plan(args) -> int:
+    """Section 11.9: root certificates of the immediate NO-GO queries, outside the clock."""
+    from . import campaign, final_plan
+    from .registry import read_jsonl
+    tag = "root-cert-plan"
+    camp = campaign.Campaign(args.campaign)
+    Q = {q["query_id"]: q for q in read_jsonl(camp.info["consultas"])}
+    jobs = final_plan.root_certificate_jobs(Q, args.budget)
+    campaign.write_plan(args.out, camp.info["consultas"], ".", jobs, 0, keep_order=True,
+                        meta={"tipo": "certificados_raiz", "origem": args.campaign})
+    say(tag, f"{len(jobs)} immediate NO-GO quer(ies) of the evaluation datasets; written to {args.out}")
+    return 0
+
+
 def cmd_rerun_plan(args) -> int:
     """Rerun given jobs of a campaign in a new campaign (controls stay controls)."""
     from . import campaign
@@ -1604,6 +1640,15 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--campaign", required=True)
     p.add_argument("--out", required=True)
     p.add_argument("--budget", type=float, default=30 * 86400.0)
+    p = sub.add_parser("ablation-plan", help="the four ablations of Section 5.6 (Section 11.2)")
+    p.add_argument("--campaign", required=True)
+    p.add_argument("--out", required=True)
+    p.add_argument("--order-seed", type=int, required=True)
+    p.add_argument("--budget", type=float, default=600.0)
+    p = sub.add_parser("root-cert-plan", help="root certificates of the immediate NO-GO queries (Section 11.9)")
+    p.add_argument("--campaign", required=True)
+    p.add_argument("--out", required=True)
+    p.add_argument("--budget", type=float, default=3600.0)
     p = sub.add_parser("rerun-plan", help="rerun given jobs of a campaign in a new campaign")
     p.add_argument("--campaign", required=True)
     p.add_argument("--jobs", nargs="+", required=True)
@@ -1634,7 +1679,8 @@ def main(argv: list[str] | None = None) -> int:
             "final-screen-plan": cmd_final_screen_plan, "final-plan": cmd_final_plan,
             "final-report": cmd_final_report, "reference-diagnostic-plan": cmd_reference_diagnostic_plan,
             "reference-diagnostic-report": cmd_reference_diagnostic_report, "restriction-check": cmd_restriction_check,
-            "dev-plan": cmd_dev_plan, "truth-pass-plan": cmd_truth_pass_plan, "rerun-plan": cmd_rerun_plan}[args.command](args)
+            "dev-plan": cmd_dev_plan, "truth-pass-plan": cmd_truth_pass_plan, "rerun-plan": cmd_rerun_plan,
+            "ablation-plan": cmd_ablation_plan, "root-cert-plan": cmd_root_cert_plan}[args.command](args)
 
 
 if __name__ == "__main__":

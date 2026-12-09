@@ -49,6 +49,12 @@ import numpy as np
 from .log import say
 from .registry import file_sha256, read_jsonl
 
+# Ablations of specification 011, Section 5.6 (one change each with respect to D-sub-R);
+# D-sub-BR0 is the ablation without the restriction of positives.
+ABLATION_METHODS = {"D-sub-R-sem-poda", "D-sub-R-fluxo-zero", "D-sub-BR0", "D-sub-R-BR1"}
+# Root certificate of an immediate NO-GO (Section 11.9): D-sub without the
+# restriction of positives, outside the clock; it closes at the root.
+ROOT_CERTIFICATE = "CERT-RAIZ"
 TRUTH_METHODS = {"T-DANO-C0", "T-DANO-C4", "T-DANO-C16", "T-DANO-C64", "T-DANO-C128", "T-DANO-W16",
                  "T-DANO-W64", "T-DANO-W256", "T-DANO-LIVRE", "T-FNI", "T-MMAX"}
 GUROBI_METHODS = {"S0", "S1", "S1-agressivo", "M-max", "P3", "P3+", "P3A", "MX", "PRIMAL-H6"} | TRUTH_METHODS
@@ -56,9 +62,9 @@ TIMED_METHODS = GUROBI_METHODS | {"D-sub", "D-sub-BR0", "D-sub-sem-poda", "CP-SA
                                    "CORE-CERT", "M1-BLOCK-R", "M1-BLOCK-G", "M1-MARGIN", "M1-CARD",
                                    "M2-RELINK", "M2-JENSEN", "M3-EDITS", "M3-PORTFOLIO",
                                    "M3-PAIRING", "M4-PAIRJ", "M5-LIFT", "M5-BALL3", "D-sub-SPARSE",
-                                   "SMOOTH-OPF", "E0-T", "E0-G", "D-sub-R", "PORT"}
+                                   "SMOOTH-OPF", "E0-T", "E0-G", "D-sub-R", "PORT"} | ABLATION_METHODS
 UNTIMED_METHODS = {"E0", "POOL-arvores", "POOL-heterogeneo", "SCREEN", "DIAG-RAIZ", "DIAG-ESTRUTURA", "SONDA",
-                   "E0-G-V"}
+                   "E0-G-V", ROOT_CERTIFICATE}
 STOP_FILE = "STOP"
 WAIT = {"_esperar": True}
 
@@ -326,6 +332,16 @@ def _orphan_record(j: dict, worker: str, last_exit: int | None) -> dict:
             "nucleos": os.environ.get("PINNED_CORES") or None}
 
 
+def ablation_configs() -> dict:
+    """The four ablations of specification 011, Section 5.6, each one change from
+    D-sub-R (BR0, restriction of positives with lambda = 1.4)."""
+    from .dsub import DsubConfig
+    return {"D-sub-R-sem-poda": DsubConfig("BR0", pair_pruning=False, restrict=1.4),
+            "D-sub-R-fluxo-zero": DsubConfig("BR0", restrict=1.4, inherit_flow=False),
+            "D-sub-BR0": DsubConfig("BR0"),
+            "D-sub-R-BR1": DsubConfig("BR1", restrict=1.4)}
+
+
 def check_control(j: dict, rec: dict) -> str | None:
     """A control fails when its verdict contradicts the known truth, or when a
     method that must decide it (deve_decidir) ends without a verdict."""
@@ -387,6 +403,8 @@ def run_worker(camp_dir: str, worker: str, worker_class: str, launch: str, use_g
         if any(j["metodo"].startswith("D-sub") or j["metodo"] == "PORT" for j in mine):
             runner.warm_up()
             verifier = runner.VerifierProcess()
+    elif any(j["metodo"] == ROOT_CERTIFICATE for j in mine):         # untimed D-sub with a certificate
+        verifier = runner.VerifierProcess()
     if session is not None:
         from . import baselines
         baselines.DIAG_DIR = os.path.join(camp.dir, "solver_logs")
@@ -398,7 +416,8 @@ def run_worker(camp_dir: str, worker: str, worker_class: str, launch: str, use_g
     configs = {"D-sub": DsubConfig("BR1"), "D-sub-BR0": DsubConfig("BR0"),
                "D-sub-SPARSE": DsubConfig("BR0", engine="sparse"),
                "D-sub-R": DsubConfig("BR0", restrict=1.4),
-               "D-sub-sem-poda": DsubConfig("BR0", pair_pruning=False)}
+               "D-sub-sem-poda": DsubConfig("BR0", pair_pruning=False),
+               **ablation_configs(), ROOT_CERTIFICATE: DsubConfig("BR0")}
     count = 0
     try:
         while True:
