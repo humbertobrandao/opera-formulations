@@ -482,7 +482,7 @@ def test_development_registry_and_truth_pass_selection():
     runs = [R("f20", "D-sub-R", "NO-GO", T=5.0, status_verificador="VALIDO", g="prova_conferida", bloco="principal"),
             R("f28", "D-sub-R", "INCONCLUSIVO", bloco="principal"),
             R("f24", "P3", "NO-GO", T=3.0, g="reportado", bloco="principal")]     # a solver report is no truth
-    jobs = final_plan.truth_pass_jobs(queries, runs)
+    jobs = final_plan.truth_pass_jobs(queries, runs, bases=("german",))
     assert [j["query_id"] for j in jobs] == ["f24", "f28"]                      # m <= 28, P/R, unknown, by m
     assert all(j["metodo"] == "E0-G-V" and j["classe"] == "nao_cronometrada" for j in jobs)
 
@@ -511,3 +511,59 @@ def test_truth_pass_and_rerun_campaigns(tmp_path):
     assert out.returncode == 0, out.stdout + out.stderr
     rp = campaign.Campaign(str(tmp_path / "r")).plan
     assert len(rp) == 1 and rp[0]["origem"] == "j00001" and rp[0]["query_id"] == opened[1]["query_id"]
+
+
+def test_ablation_and_root_certificate_plans_and_truth_pass_bases():
+    from opf import campaign, final_plan
+    lab = lambda b, m, rep: f"{b} s0 m={m} {rep} D=1000 rho=20 FN"
+    qs = [Q("a20P", [lab("adult", 20, "P")]), Q("a26R", [lab("adult", 26, "R")]), Q("a24P", [lab("adult", 24, "P")]),
+          Q("a20B", [lab("adult", 20, "B")]), Q("g20P", [lab("german", 20, "P")]),
+          Q("n1", [lab("adult", 50, "P")], cls="NO-GO_imediato"), Q("n2", [lab("taiwan", 20, "P")], cls="NO-GO_imediato"),
+          Q("go", [lab("adult", 20, "R")], cls="GO_imediato")]
+    Qd = {q["query_id"]: q for q in qs}
+    first, jobs = final_plan.ablation_jobs(Qd, [Qd["g20P"]], {"g20P": "NO-GO"})
+    assert {j["query_id"] for j in jobs} == {"a20P", "a26R"}               # P/R, m in {20,26,32}, evaluation bases
+    assert {j["metodo"] for j in jobs} == campaign.ABLATION_METHODS and len(jobs) == 8
+    assert all(j["classe"] == "cronometrada" and not j["gurobi"] and j["bloco"] == "ablacoes" for j in jobs)
+    assert len(first) == 4 and all(not j["deve_decidir"] and j["verdade_esperada"] == "NO-GO" for j in first)
+    roots = final_plan.root_certificate_jobs(Qd)
+    assert [j["query_id"] for j in roots] == ["n1"]                         # immediate NO-GO, evaluation bases only
+    assert roots[0]["metodo"] == "CERT-RAIZ" and roots[0]["classe"] == "nao_cronometrada"
+    # E36: the truth pass takes only the evaluation datasets
+    tp = final_plan.truth_pass_jobs(Qd, [])
+    assert {j["query_id"] for j in tp} == {"a20P", "a26R", "a24P"}
+
+
+def test_ablation_and_root_certificate_runs_in_a_campaign(tmp_path):
+    import subprocess
+    from opf import campaign
+    from test_campaign import registry, worker_cmd
+    q, root = registry(tmp_path)
+    qs = [json.loads(line) for line in open(q)]
+    opened = [x for x in qs if x["classe_inicial"] == "aberta"][:2]
+    imm = [x for x in qs if x["classe_inicial"] == "NO-GO_imediato"][:2]
+    assert opened and imm
+    jobs = [campaign.job(m, x["query_id"], 0, 60.0, extra={"bloco": "ablacoes"})
+            for x in opened for m in sorted(campaign.ABLATION_METHODS)]
+    jobs += [campaign.job("CERT-RAIZ", x["query_id"], 0, 120.0, extra={"bloco": "certificados_raiz"}) for x in imm]
+    camp_dir = str(tmp_path / "abl")
+    campaign.write_plan(camp_dir, q, root, jobs, 3)
+    procs = [subprocess.Popen(worker_cmd(camp_dir, "t0", "L1"), stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                              text=True),
+             subprocess.Popen(worker_cmd(camp_dir, "u0", "L1", "nao_cronometrada"), stdout=subprocess.PIPE,
+                              stderr=subprocess.STDOUT, text=True)]
+    outs = [p.communicate(timeout=600)[0] for p in procs]
+    assert all(p.returncode == 0 for p in procs), "\n".join(outs)
+    recs = campaign.Campaign(camp_dir).collect_with_plan()
+    assert len(recs) == len(jobs)
+    for r in recs:
+        if r["veredito"] == "NO-GO":
+            assert r["status_verificador"] == "VALIDO" and r["garantia"] == "prova_conferida"
+        if r["metodo"] == "CERT-RAIZ":
+            assert r["veredito"] == "NO-GO" and r["folhas_par"] == 1 and r["nos"] == 0 and A.nogo(r, limit=1e9)
+        if r["metodo"] == "D-sub-R-fluxo-zero":
+            assert r["fluxos_herdados"] == 0
+    by = {}
+    for r in recs:
+        by.setdefault(r["query_id"], set()).add(r["veredito"])
+    assert all(len(v) == 1 for k, v in by.items() if k in {x["query_id"] for x in opened})   # same answer

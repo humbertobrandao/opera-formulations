@@ -38,19 +38,29 @@ pool and the sensitivity study run the same labels as the main block
 (`D-sub-R`, `P3`, `P3+`, `M-max`, `E0-G`, `PORT`) on other queries; their
 paper names are the ones in the first table.
 
-**Ablations and mechanism sample (delivery 14, not yet run).** The four
-ablations of specification 011, Section 5.6, change one component of
-`D-sub-R` each: no regional pair pruning, flow from zero, no restriction of
-positives (`D-sub-BR0`, the same search with all positives) and BR1
-branching with the restriction. Only `D-sub-BR0` has a label in the records
-today. The labels of the other three, and those of the mechanism sample,
-are fixed when delivery 14 implements them, and are added here in the same
-commit.
+**Ablations (specification 011, Sections 5.6 and 11.2).** Each one changes
+one component of `D-sub-R` (REBOUND); in the paper they are named by the
+change, as variants of REBOUND.
+
+| `metodo` in the records | In the paper | What changes |
+|---|---|---|
+| `D-sub-R-sem-poda` | REBOUND without regional pair pruning | No region is closed by the pair bound and no regional flow is computed |
+| `D-sub-R-fluxo-zero` | REBOUND with flows from zero | Every regional flow starts from the zero flow instead of the flow inherited from the parent |
+| `D-sub-BR0` | REBOUND without the restriction of positives | The same search with every positive profile |
+| `D-sub-R-BR1` | REBOUND with strong branching (BR1) | BR1 branching instead of BR0, with the restriction |
+
+| Label in the records | Where | In the paper | What it is |
+|---|---|---|---|
+| `CERT-RAIZ` | campaign of root certificates | certificate of an immediate NO-GO | The D-sub without the restriction of positives on an immediate NO-GO query, outside the clock; it closes at the root with one pair leaf checked by the verifier |
+
+The labels of the mechanism sample, the scale study, the heterogeneous pool,
+the sensitivity study and the supplement are added here with the second part
+of delivery 14.
 
 ## Labels of the pilots and earlier studies
 
 `D-sub` (BR1, no restriction), `D-sub-sem-poda` (BR0 without regional
-pruning and without the restriction), `D-sub-SPARSE`, `E0`, `E0-T`, `S0`,
+pruning and without the restriction; the pilot ablation), `D-sub-SPARSE`, `E0`, `E0-T`, `S0`,
 `S1`, `S1-agressivo`, `CP-SAT`, `P3A`, `MX`, `PRIMAL-H6`, `SMOOTH`,
 `SMOOTH-OPF`, `CORE-DIRECT`, `CORE-CERT`, `M1-*` to `M5-*`, `T-DANO-*`,
 `T-FNI`, `T-MMAX`, `POOL-arvores`, `POOL-heterogeneo`, `DIAG-RAIZ` and

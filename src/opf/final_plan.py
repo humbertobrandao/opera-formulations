@@ -153,13 +153,47 @@ TRUTH_PASS_MAX_M = 28
 TRUTH_PASS_BUDGET = 30 * 86400.0          # seconds; the pass has no 600 s limit (Section 11.10)
 
 
-def truth_pass_jobs(queries: dict, runs: list[dict], budget: float = TRUTH_PASS_BUDGET):
+def truth_pass_jobs(queries: dict, runs: list[dict], budget: float = TRUTH_PASS_BUDGET, bases=EVALUATION):
     """Section 11.10: E0-G without the 600 s limit on every open P and R query
     with m <= 28 whose truth is unknown after the block, in increasing m."""
     from . import analysis as A
     from . import campaign
     truth = A.truth_of(A.truth_events([r for r in runs if not r.get("verdade_esperada")]))
     sel = [q for q in queries.values() if q["classe_inicial"] == "aberta" and q["representacao"] in ("P", "R")
-           and int(q["m"]) <= TRUTH_PASS_MAX_M and q["query_id"] not in truth]
+           and q["base"] in bases and int(q["m"]) <= TRUTH_PASS_MAX_M and q["query_id"] not in truth]
     sel.sort(key=lambda q: (int(q["m"]), q["base"], q["representacao"], q["query_id"]))
     return [campaign.job("E0-G-V", q["query_id"], 0, budget, extra={"bloco": "passada_de_verdade"}) for q in sel]
+
+
+# ------------------------------------------------------------------ delivery 14
+
+ABLATION_MS = (20, 26, 32)
+ROOT_CERTIFICATE_BUDGET = 3600.0          # seconds, outside the clock (Section 11.9)
+
+
+def ablation_jobs(queries: dict, controls: list[dict], truth: dict, budget: float = 600.0, bases=EVALUATION):
+    """Section 11.2: the four ablations of Section 5.6 on the open P and R
+    queries of the evaluation datasets with m in {20, 26, 32}; the D-sub-R of
+    comparison is the one of the main block (not rerun). Controls: every
+    ablation on every control query, without the duty to decide (an ablation
+    may be slower), so a control fails only on a wrong verdict or a failure."""
+    from . import campaign
+    methods = sorted(campaign.ABLATION_METHODS)
+    first = [campaign.job(mth, q["query_id"], 0, budget,
+                          extra={"verdade_esperada": truth[q["query_id"]], "fase": 0, "deve_decidir": False})
+             for q in controls for mth in methods]
+    sel = sorted((q for q in queries.values() if q["classe_inicial"] == "aberta" and q["base"] in bases
+                  and q["representacao"] in ("P", "R") and int(q["m"]) in ABLATION_MS),
+                 key=lambda q: q["query_id"])
+    jobs = [campaign.job(mth, q["query_id"], 0, budget, extra={"bloco": "ablacoes"}) for q in sel for mth in methods]
+    return first, jobs
+
+
+def root_certificate_jobs(queries: dict, budget: float = ROOT_CERTIFICATE_BUDGET, bases=EVALUATION):
+    """Section 11.9: one root certificate per immediate NO-GO query of the
+    evaluation datasets, outside the clock."""
+    from . import campaign
+    sel = sorted((q for q in queries.values() if q["classe_inicial"] == "NO-GO_imediato" and q["base"] in bases),
+                 key=lambda q: (int(q["m"]), q["base"], q["query_id"]))
+    return [campaign.job(campaign.ROOT_CERTIFICATE, q["query_id"], 0, budget, extra={"bloco": "certificados_raiz"})
+            for q in sel]
