@@ -1224,6 +1224,124 @@ def cmd_root_cert_plan(args) -> int:
     return 0
 
 
+def _main_controls(camp):
+    from .registry import read_jsonl
+    Q = {q["query_id"]: q for q in read_jsonl(camp.info["consultas"])}
+    ctrl_jobs = [j for j in camp.plan if j.get("papel") == "controle" and j.get("verdade_esperada")]
+    truth = {j["query_id"]: j["verdade_esperada"] for j in ctrl_jobs}
+    return [Q[k] for k in dict.fromkeys(j["query_id"] for j in ctrl_jobs)], truth, Q
+
+
+def cmd_mechanism_plan(args) -> int:
+    """Section 11.3: the mechanism sample on the matrices of the main registry."""
+    from . import campaign, final_plan
+    from .registry import read_jsonl
+    tag = "mechanism-plan"
+    camp = campaign.Campaign(args.campaign)
+    Q = {q["query_id"]: q for q in read_jsonl(camp.info["consultas"])}
+    jobs, missing = final_plan.mechanism_jobs(Q)
+    if missing:
+        say(tag, f"FAIL matrices without a query in the registry: {missing}")
+        return 1
+    campaign.write_plan(args.out, camp.info["consultas"], ".", jobs, args.order_seed,
+                        meta={"tipo": "mecanismo", "origem": args.campaign})
+    say(tag, f"{len(jobs)} region(s) of {len(jobs) // 10} matrices written to {args.out}")
+    return 0
+
+
+def cmd_support_screen_plan(args) -> int:
+    """Sections 11.4, 11.6, 11.7 and 11.8: screening of the support-block cells."""
+    from . import campaign, final_plan, pilot
+    tag = "support-screen-plan"
+    with open(args.calibration, encoding="utf-8") as fh:
+        cal = json.load(fh)
+    calibrated = {int(m): int(v["orcamento_W2"]) for m, v in cal["por_m"].items()}
+    camp = campaign.Campaign(args.campaign)
+    _, _, Q = _main_controls(camp)
+    cells = final_plan.support_cells(Q, camp.collect_with_plan())
+    jobs = []
+    for block, cs in cells.items():
+        for c in cs:
+            jobs.append(campaign.job("SCREEN", pilot.label(c), 0, 0.0,
+                                     extra={"celula": c, "orcamento_W2": pilot.w2_budget(int(c["m"]), calibrated),
+                                            "bloco": block}))
+    campaign.write_plan(args.out, None, ".", jobs, args.order_seed,
+                        meta={"tipo": "triagem_apoio", "origem": args.campaign,
+                              "celulas_por_bloco": {k: len(v) for k, v in cells.items()}})
+    say(tag, f"{len(jobs)} cell(s) written to {args.out}: " + ", ".join(f"{k} {len(v)}" for k, v in cells.items()))
+    return 0
+
+
+def cmd_support_registry(args) -> int:
+    """Registry of the support blocks: the screened queries plus the controls of the main block."""
+    from . import campaign
+    from .registry import QueryRegistry
+    tag = "support-registry"
+    scr = campaign.Campaign(args.screen_campaign)
+    runs = scr.collect()
+    if len(runs) < len(scr.plan):
+        say(tag, f"FAIL the screening is not finished ({len(runs)} of {len(scr.plan)} cells)")
+        return 1
+    reg = QueryRegistry()
+    for r in sorted(runs, key=lambda r: r["ordem_plano"]):
+        reg.add(r["consulta"])
+    controls, _, _ = _main_controls(campaign.Campaign(args.campaign))
+    for q in controls:
+        reg.add(dict(q))
+    os.makedirs(os.path.dirname(args.out) or ".", exist_ok=True)
+    h = reg.write(args.out)
+    counts = {}
+    for q in reg.queries.values():
+        k = (q.get("bloco_apoio") or "controle", q["classe_inicial"])
+        counts[k] = counts.get(k, 0) + 1
+    for (b, cls), n in sorted(counts.items()):
+        say(tag, f"{b} {cls}: {n} quer(ies)")
+    say(tag, f"{len(reg.queries)} distinct quer(ies) written to {args.out} sha256={h}")
+    return 0
+
+
+def cmd_support_plan(args) -> int:
+    """D-sub-R and P3 on the open queries of the support blocks, with the main controls."""
+    from . import campaign, final_plan
+    from .registry import read_jsonl
+    tag = "support-plan"
+    controls, truth, _ = _main_controls(campaign.Campaign(args.campaign))
+    Q = {q["query_id"]: q for q in read_jsonl(args.registry)}
+    first, jobs = final_plan.support_jobs(Q, controls, truth, args.budget)
+    campaign.write_plan(args.out, args.registry, ".", jobs, args.order_seed, first=first,
+                        meta={"tipo": "blocos_de_apoio", "origem": args.campaign,
+                              "metodos": list(final_plan.SUPPORT_METHODS)})
+    by = {}
+    for j in jobs:
+        by[j["bloco"]] = by.get(j["bloco"], 0) + 1
+    say(tag, f"{len(jobs)} job(s) by block {dict(sorted(by.items()))}; {len(first)} control job(s); written to {args.out}")
+    return 0
+
+
+def cmd_support_report(args) -> int:
+    """Report of the support blocks (ablations, root certificates, mechanism, support blocks, development)."""
+    from . import analysis as A
+    from . import campaign, support_report
+    from .registry import read_jsonl
+    main = campaign.Campaign(args.campaign)
+    Qmain = {q["query_id"]: q for q in read_jsonl(main.info["consultas"])}
+    mruns = [r for r in main.collect_with_plan() if r.get("metodo") != "SONDA"
+             and not (r.get("papel") == "controle" or r.get("verdade_esperada"))]
+    sections = {"main_byq": A.by_query(mruns)}
+    for name in ("ablacoes", "certificados-raiz", "mecanismo", "apoio", "desenvolvimento"):
+        d = os.path.join(args.campaigns_dir, name)
+        if os.path.exists(os.path.join(d, "plan.jsonl")):
+            c = campaign.Campaign(d)
+            sections[name] = (c, {q["query_id"]: q for q in read_jsonl(c.info["consultas"])} if c.info.get("consultas")
+                              else Qmain)
+    text = support_report.report(sections)
+    os.makedirs(args.out_dir, exist_ok=True)
+    with open(os.path.join(args.out_dir, "relatorio_apoio.md"), "w", encoding="utf-8") as fh:
+        fh.write(text)
+    print(text)
+    return 0
+
+
 def cmd_rerun_plan(args) -> int:
     """Rerun given jobs of a campaign in a new campaign (controls stay controls)."""
     from . import campaign
@@ -1649,6 +1767,29 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--campaign", required=True)
     p.add_argument("--out", required=True)
     p.add_argument("--budget", type=float, default=3600.0)
+    p = sub.add_parser("mechanism-plan", help="mechanism sample, 720 regions (Section 11.3)")
+    p.add_argument("--campaign", required=True)
+    p.add_argument("--out", required=True)
+    p.add_argument("--order-seed", type=int, required=True)
+    p = sub.add_parser("support-screen-plan", help="screening of the support blocks (Sections 11.4, 11.6-11.8)")
+    p.add_argument("--campaign", required=True)
+    p.add_argument("--calibration", default="results/pilot/w2_calibracao.json")
+    p.add_argument("--out", required=True)
+    p.add_argument("--order-seed", type=int, required=True)
+    p = sub.add_parser("support-registry", help="query registry of the support blocks")
+    p.add_argument("--screen-campaign", required=True)
+    p.add_argument("--campaign", required=True)
+    p.add_argument("--out", required=True)
+    p = sub.add_parser("support-plan", help="D-sub-R and P3 on the support blocks")
+    p.add_argument("--registry", required=True)
+    p.add_argument("--campaign", required=True)
+    p.add_argument("--out", required=True)
+    p.add_argument("--order-seed", type=int, required=True)
+    p.add_argument("--budget", type=float, default=600.0)
+    p = sub.add_parser("support-report", help="report of the support blocks (Sections 11.2 to 11.9 and 11.11)")
+    p.add_argument("--campaign", default="results/campaigns/avaliacao")
+    p.add_argument("--campaigns-dir", default="results/campaigns")
+    p.add_argument("--out-dir", default="results/avaliacao/relatorio_apoio")
     p = sub.add_parser("rerun-plan", help="rerun given jobs of a campaign in a new campaign")
     p.add_argument("--campaign", required=True)
     p.add_argument("--jobs", nargs="+", required=True)
@@ -1680,7 +1821,10 @@ def main(argv: list[str] | None = None) -> int:
             "final-report": cmd_final_report, "reference-diagnostic-plan": cmd_reference_diagnostic_plan,
             "reference-diagnostic-report": cmd_reference_diagnostic_report, "restriction-check": cmd_restriction_check,
             "dev-plan": cmd_dev_plan, "truth-pass-plan": cmd_truth_pass_plan, "rerun-plan": cmd_rerun_plan,
-            "ablation-plan": cmd_ablation_plan, "root-cert-plan": cmd_root_cert_plan}[args.command](args)
+            "ablation-plan": cmd_ablation_plan, "root-cert-plan": cmd_root_cert_plan,
+            "mechanism-plan": cmd_mechanism_plan, "support-screen-plan": cmd_support_screen_plan,
+            "support-registry": cmd_support_registry, "support-plan": cmd_support_plan,
+            "support-report": cmd_support_report}[args.command](args)
 
 
 if __name__ == "__main__":

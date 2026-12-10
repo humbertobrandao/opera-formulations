@@ -393,3 +393,91 @@ def go_by_representation(queries: dict, truth: dict, byq: dict, operational: boo
         u["todas_NO-GO"] += s == {"NO-GO"}
     out["uniao"] = dict(u)
     return out
+
+
+
+def common_support_slope(byq, queries, truth, a: str, b: str, pred=None, reps: int = 1000) -> dict:
+    """Section 11.10: slopes of a and b on the families where both close
+    queries at two or more values of m, with the ratio a / b; the interval
+    resamples the same paired blocks for both methods in every replicate."""
+    pts = {mth: slope_points(byq, queries, mth, truth, pred=pred) for mth in (a, b)}
+
+    def ok(p):
+        fams = defaultdict(set)
+        for f, m, t in p:
+            if t is not None and t <= LIMIT:
+                fams[f].add(m)
+        return {f for f, ms in fams.items() if len(ms) >= 2}
+    common = ok(pts[a]) & ok(pts[b])
+    cp = {mth: [p for p in pts[mth] if p[0] in common] for mth in pts}
+    est = {mth: slope(cp[mth]) for mth in cp}
+    keys = sorted({block_of(f) for f in common})
+    out = {"familias": len(common), "blocos": len(keys), "estimativas": est, "razao": None, "intervalo_razao": None,
+           "intervalos": {a: None, b: None}}
+    if est[a]["inclinacao"] is not None and est[b]["inclinacao"]:
+        out["razao"] = est[a]["inclinacao"] / est[b]["inclinacao"]
+    if len(keys) >= 6 and out["razao"] is not None:
+        blocks = defaultdict(lambda: defaultdict(list))
+        for mth, pp in cp.items():
+            for x in pp:
+                blocks[block_of(x[0])][mth].append(x)
+        rng = np.random.default_rng(0)
+        vals = defaultdict(list)
+        for _ in range(reps):
+            pick = rng.integers(0, len(keys), size=len(keys))
+            sv = {}
+            for mth in cp:
+                sample = []
+                for k, i in enumerate(pick):
+                    sample += [((k, f), mm, t) for f, mm, t in blocks[keys[i]][mth]]
+                sv[mth] = slope(sample)["inclinacao"]
+            if sv[a] is not None and sv[b]:
+                vals[a].append(sv[a])
+                vals[b].append(sv[b])
+                vals["r"].append(sv[a] / sv[b])
+        if vals["r"]:
+            pc = lambda v: [float(x) for x in np.percentile(v, [2.5, 97.5])]
+            out["intervalos"] = {a: pc(vals[a]), b: pc(vals[b])}
+            out["intervalo_razao"] = pc(vals["r"])
+            out["reamostras"] = len(vals["r"])
+    return out
+
+
+def composition(queries: dict, events: list[dict], byq: dict, bases) -> dict:
+    """Section 11.9 (PO-D44): seven lines by distinct query and by planned cell
+    (weights), each query counted once by its strongest guarantee."""
+    ev = defaultdict(list)
+    for e in events:
+        ev[e["query_id"]].append(e)
+    lines = ("immediate GO", "GO in the runs (checked rule)", "NO-GO with prova_conferida",
+             "NO-GO with enumeracao_completa", "NO-GO only reported by a solver",
+             "immediate NO-GO with a root certificate", "immediate NO-GO without an archived certificate",
+             "unknown truth")
+    q_cnt, c_cnt = Counter(), Counter()
+    for k, q in queries.items():
+        if q["base"] not in bases:
+            continue
+        cls, evs = q["classe_inicial"], ev.get(k, [])
+        if cls == "GO_imediato":
+            line = lines[0]
+        elif cls == "NO-GO_imediato":
+            line = lines[5] if any(e["garantia"] == "prova_conferida" for e in evs) else lines[6]
+        elif any(e["verdade"] == "GO" for e in evs):
+            line = lines[1]
+        elif any(e["garantia"] == "prova_conferida" for e in evs):
+            line = lines[2]
+        elif any(e["garantia"] == "enumeracao_completa" for e in evs):
+            line = lines[3]
+        elif any((r.get("veredito") == "NO-GO") for r in byq.get(k, {}).values()):
+            line = lines[4]
+        else:
+            line = lines[7]
+        q_cnt[line] += 1
+        c_cnt[line] += sum(1 for lab in q["rotulos"] if cell_of(lab)["base"] in bases)
+    out = {"linhas": lines, "consultas": dict(q_cnt), "celulas": dict(c_cnt)}
+    for unit, cnt in (("consultas", q_cnt), ("celulas", c_cnt)):
+        n = sum(cnt.values())
+        no = sum(cnt[x] for x in lines[2:4] + lines[5:7])
+        unk = cnt[lines[7]] + cnt[lines[4]]
+        out[f"fracao_NOGO_{unit}"] = None if not n else [no / n, (no + unk) / n]
+    return out

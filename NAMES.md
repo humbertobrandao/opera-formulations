@@ -53,9 +53,17 @@ change, as variants of REBOUND.
 |---|---|---|---|
 | `CERT-RAIZ` | campaign of root certificates | certificate of an immediate NO-GO | The D-sub without the restriction of positives on an immediate NO-GO query, outside the clock; it closes at the root with one pair leaf checked by the verifier |
 
-The labels of the mechanism sample, the scale study, the heterogeneous pool,
-the sensitivity study and the supplement are added here with the second part
-of delivery 14.
+**Mechanism sample and support blocks (Sections 11.3 to 11.8).**
+
+| Label in the records | Where | In the paper | What it is |
+|---|---|---|---|
+| `MECANISMO` | campaign `mecanismo` | mechanism sample | Bounds of one region of one matrix (H_int, pair bound on the restricted and on the complete network, H_LP, region maximum); no verdict |
+| `bloco_apoio` = `escala` | queries of `results/apoio/queries.jsonl` | synthetic scale study | Pools `tipo_pool` = `sintetico`, datasets `sint_n<n>_c<c>` (for example `sint_n4000_c08`: n = 4,000, c = 0.8), generated and never stored |
+| `bloco_apoio` = `pool_heterogeneo` | same | heterogeneous pool | `tipo_pool` = `heterogeneo`, 20 models of different families |
+| `bloco_apoio` = `sensibilidade` | same | sensitivity | Labels end with `margem=0`, `margem=5/100`, `ref=pool` (V_pool = F(1) on the audited representation), or carry `D=10` or `D=100` |
+| `bloco_apoio` = `suplemento` | same | supplement (proof of optimality) | Labels end with `K=U*`: K is the optimum found by the complete ENUM of the main block, so the answer is NO-GO |
+
+These blocks run `D-sub-R` (REBOUND) and `P3` (MIP-FEAS).
 
 ## Labels of the pilots and earlier studies
 

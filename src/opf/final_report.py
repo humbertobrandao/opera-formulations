@@ -163,6 +163,48 @@ def report(queries_path: str, runs: list[dict], out_dir: str, cutoff: str | None
         else:
             comp["unknown"] += 1
     out += [f"- {k}: {v}" for k, v in sorted(comp.items())]
+    seven = A.composition(Q, events, byq, bases)
+    out += ["", "### Composition of every query of the evaluation datasets (Section 11.9, PO-D44)", "",
+            "Each query counts once, by its strongest guarantee; cells weight a query by its planned cells. "
+            "An immediate NO-GO without an archived certificate is the limit of the global flow of the screening.", "",
+            "| Line | Distinct queries | Cells |", "|---|---|---|"]
+    for line in seven["linhas"]:
+        out.append(f"| {line} | {seven['consultas'].get(line, 0)} | {seven['celulas'].get(line, 0)} |")
+    for unit in ("consultas", "celulas"):
+        fr = seven[f"fracao_NOGO_{unit}"]
+        if fr:
+            out.append(f"\nNO-GO share ({unit}): {100 * fr[0]:.1f}% to {100 * fr[1]:.1f}%")
+    # 11.9 inconclusives: distance to the target from both sides
+    inc_rows = []
+    for k, q in opened.items():
+        rs = byq.get(k, {})
+        if any(A.decided(r) for r in rs.values()) or k in truth:
+            continue
+        L = int(q.get("L0") or 0)
+        for r in rs.values():
+            for v in ((r.get("regra_GO") or {}).get("V"), r.get("incumbente")):
+                if v is not None and int(v) > L:
+                    L = int(v)
+        U, src = q.get("limite_global"), "H_mon (screening)"
+        mm = rs.get("M-max")
+        if mm and mm.get("limite_final") is not None and U is not None and float(mm["limite_final"]) < U:
+            U, src = float(mm["limite_final"]), "M-max final bound (reported)"
+        inc_rows.append({"query_id": k, "m": int(q["m"]), "base": q["base"], "representacao": q["representacao"],
+                         "K": int(q["K"]), "L": L, "dist_L": int(q["K"]) + 1 - L,
+                         "U": U, "dist_U": None if U is None else U - int(q["K"]), "origem_U": src,
+                         "n": q.get("N_mais", 0) + q.get("N_menos", 0), "N_mais": q.get("N_mais"),
+                         "N_menos": q.get("N_menos")})
+    A.write_jsonl(os.path.join(out_dir, "inconclusivas.jsonl"), inc_rows)
+    out += ["", "### Open queries without any decision (Section 11.9)", "",
+            "Distance below the target, K + 1 - L (best known rule of any run or of the screening), and above it, "
+            "U - K (best valid global bound); one line per query in `inconclusivas.jsonl`.", "",
+            "| m | Queries | Median K + 1 - L | Median U - K | Median N+ x N- |", "|---|---|---|---|---|"]
+    for mv in sorted({r["m"] for r in inc_rows}):
+        rr = [r for r in inc_rows if r["m"] == mv]
+        med = lambda xs: "-" if not xs else f"{statistics.median(xs):.0f}"
+        out.append(f"| {mv} | {len(rr)} | {med([r['dist_L'] for r in rr])} | "
+                   f"{med([r['dist_U'] for r in rr if r['dist_U'] is not None])} | "
+                   f"{med([(r['N_mais'] or 0) * (r['N_menos'] or 0) for r in rr])} |")
     # 11.10 slope
     pr_q = {k: q for k, q in opened.items() if q["representacao"] in ("P", "R")}
     out += ["", "## Proof time against m (Section 11.10)", "",
@@ -181,6 +223,16 @@ def report(queries_path: str, runs: list[dict], out_dir: str, cutoff: str | None
                    f"{c['censuradas']} | {_f(c['inclinacao'], 2)}{tag} | {_f(c['inclinacao_decididas'], 2)} | "
                    f"{_f(v['inclinacao'], 2)} | {iv} | {bt['blocos']} | {s['consultas_sem_verdade']} / "
                    f"{s['consultas_abertas']} |")
+    cs = A.common_support_slope(byq, pr_q, truth, "D-sub-R", "E0-G", pred=lambda q: int(q["m"]) <= E0G_MAX_M,
+                                reps=reps)
+    e = cs["estimativas"]
+    iv = lambda x: "-" if x is None else f"[{x[0]:.2f}, {x[1]:.2f}]"
+    out += ["", f"Common support, m <= {E0G_MAX_M} (families where both D-sub-R and E0-G close queries at two or more "
+                f"values of m): {cs['familias']} families, {cs['blocos']} blocks; D-sub-R "
+                f"{_f(e['D-sub-R']['inclinacao'], 3)} {iv(cs['intervalos']['D-sub-R'])}, E0-G "
+                f"{_f(e['E0-G']['inclinacao'], 3)} {iv(cs['intervalos']['E0-G'])}; ratio D-sub-R / E0-G "
+                f"{_f(cs['razao'], 3)} {iv(cs['intervalo_razao'])}"
+                + (f" ({cs['reamostras']} replicates)" if cs.get("reamostras") else "") + "."]
     # 11.10 frontier
     out += ["", "## Frontier of 600 s by group (Section 11.10)", "",
             "| Dataset | Rep | rho | " + " | ".join(MAIN) + " |", "|---|---|---|" + "---|" * len(MAIN)]

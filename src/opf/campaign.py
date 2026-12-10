@@ -57,7 +57,8 @@ ABLATION_METHODS = {"D-sub-R-sem-poda", "D-sub-R-fluxo-zero", "D-sub-BR0", "D-su
 ROOT_CERTIFICATE = "CERT-RAIZ"
 TRUTH_METHODS = {"T-DANO-C0", "T-DANO-C4", "T-DANO-C16", "T-DANO-C64", "T-DANO-C128", "T-DANO-W16",
                  "T-DANO-W64", "T-DANO-W256", "T-DANO-LIVRE", "T-FNI", "T-MMAX"}
-GUROBI_METHODS = {"S0", "S1", "S1-agressivo", "M-max", "P3", "P3+", "P3A", "MX", "PRIMAL-H6"} | TRUTH_METHODS
+MECHANISM = "MECANISMO"          # mechanism sample (Section 11.3): bounds of one region, no verdict
+GUROBI_METHODS = {"S0", "S1", "S1-agressivo", "M-max", "P3", "P3+", "P3A", "MX", "PRIMAL-H6", MECHANISM} | TRUTH_METHODS
 TIMED_METHODS = GUROBI_METHODS | {"D-sub", "D-sub-BR0", "D-sub-sem-poda", "CP-SAT", "SMOOTH", "CORE-DIRECT",
                                    "CORE-CERT", "M1-BLOCK-R", "M1-BLOCK-G", "M1-MARGIN", "M1-CARD",
                                    "M2-RELINK", "M2-JENSEN", "M3-EDITS", "M3-PORTFOLIO",
@@ -297,7 +298,7 @@ class InstanceCache:
             if pool["sha256"] != q["registro_sha256"]:
                 raise RuntimeError(f"the pool of {qid} differs from the one screened")
             prof = pilot.cell_instance(pool, q["representacao"], int(q["m"]), int(q["rho"]),
-                                       q.get("erro_caro", "FN"))[0].profiles
+                                       q.get("erro_caro", "FN"), int(q.get("D", pilot.D)))[0].profiles
             return self._store(qid, q, prof)
         if q["registro"] not in self.registers:
             self.registers[q["registro"]] = load_register(os.path.join(self.camp.info["raiz_registros"],
@@ -485,6 +486,12 @@ def run_worker(camp_dir: str, worker: str, worker_class: str, launch: str, use_g
                     out[name] = frontier.probe_tree(prof, int(q["K"]), cfg, dives=int(j.get("mergulhos", 40)),
                                                     seed=int(j["semente"]), time_limit=j["orcamento_s"] / 2)
                 rec = {"metodo": "SONDA", "query_id": j["query_id"], "veredito": None, "sonda": out}
+                rec.update(runner.provenance())
+            elif j["metodo"] == MECHANISM:
+                from . import mechanism
+                med = mechanism.measure(prof, int(q["K"]), j["caminho"], session)
+                rec = {"metodo": MECHANISM, "query_id": j["query_id"], "veredito": None, "regiao": j["regiao"],
+                       "profundidade": j["profundidade"], "caminho": j["caminho"], "medidas": med}
                 rec.update(runner.provenance())
             elif j["metodo"] in ("E0-G", "E0-G-V"):        # E0-G-V: truth pass, outside the clock
                 from . import frontier
