@@ -197,3 +197,106 @@ def root_certificate_jobs(queries: dict, budget: float = ROOT_CERTIFICATE_BUDGET
                  key=lambda q: (int(q["m"]), q["base"], q["query_id"]))
     return [campaign.job(campaign.ROOT_CERTIFICATE, q["query_id"], 0, budget, extra={"bloco": "certificados_raiz"})
             for q in sel]
+
+
+
+# ------------------------------------------------------------------ delivery 14, second part
+
+def _cells_of(queries: dict) -> dict:
+    """(base, cell seed, m, representation, rho) -> query, over every label."""
+    from . import analysis as A
+    out = {}
+    for q in queries.values():
+        for lab in q["rotulos"]:
+            c = A.cell_of(lab)
+            out[(c["base"], c["semente_celula"], c["m"], c["representacao"], c["rho"])] = q
+    return out
+
+
+def mechanism_jobs(queries: dict, bases=EVALUATION):
+    """Section 11.3: ten regions per matrix (cell seed 0, rho = 20, m in
+    {20, 26, 32}, P and R), the same subcubes in P and R."""
+    from . import campaign, mechanism
+    cells = _cells_of(queries)
+    jobs, missing = [], []
+    for b in bases:
+        for m in mechanism.MS:
+            regs = mechanism.regions(b, m)
+            for rep in ("P", "R"):
+                q = cells.get((b, mechanism.CELL_SEED, m, rep, mechanism.RHO))
+                if q is None:
+                    missing.append((b, m, rep))
+                    continue
+                for r in regs:
+                    jobs.append(campaign.job(campaign.MECHANISM, q["query_id"], 0, mechanism.LP_LIMIT + mechanism.MIP_LIMIT,
+                                             extra={"bloco": "mecanismo", "regiao": r["regiao"],
+                                                    "profundidade": r["profundidade"], "caminho": r["caminho"],
+                                                    "semente_regioes": mechanism.region_seed(b, m)}))
+    return jobs, missing
+
+
+SENSITIVITY_M = 26
+SENSITIVITY_VARIANTS = ({"margem": "0"}, {"margem": "5/100"}, {"referencia": "pool"}, {"D": 10}, {"D": 100})
+HETEROGENEOUS_M = 20
+
+
+def support_cells(queries: dict, runs: list[dict], bases=EVALUATION, pools_dir: str = "data/pools",
+                  exists=None) -> dict:
+    """The cells to screen for the support blocks: sensitivity (11.6),
+    heterogeneous pool (11.8), synthetic scale (11.4) and supplement (11.7)."""
+    import os
+    from . import analysis as A
+    from . import synthetic
+    exists = exists or os.path.exists
+    out = {"sensibilidade": [], "pool_heterogeneo": [], "escala": [], "suplemento": []}
+    for b in bases:
+        side = pilot.expensive(b)
+        for rho in pilot.RHOS:
+            for rep in pilot.REPS:
+                base = {"base": b, "semente_celula": 0, "representacao": rep, "rho": rho, "erro_caro": side,
+                        "papel_base": "avaliacao"}
+                for v in SENSITIVITY_VARIANTS:
+                    out["sensibilidade"].append(dict(base, m=SENSITIVITY_M, bloco="sensibilidade", **v))
+                if exists(pilot.pool_path(pools_dir, b, 0, "heterogeneo")):
+                    out["pool_heterogeneo"].append(dict(base, m=HETEROGENEOUS_M, tipo_pool="heterogeneo",
+                                                        bloco="pool_heterogeneo"))
+    for n in synthetic.NS:
+        for c in synthetic.CS:
+            for seed in synthetic.SEEDS:
+                for m in synthetic.MS:
+                    for rep in ("P", "R"):
+                        out["escala"].append({"base": synthetic.name(n, c), "semente_celula": seed, "m": m,
+                                              "representacao": rep, "rho": 5, "erro_caro": "FN",
+                                              "papel_base": "sintetica", "tipo_pool": "sintetico", "bloco": "escala"})
+    ustar = {}
+    for r in runs:
+        if r.get("metodo") == "E0-G" and r.get("completa") and r.get("U_estrela") is not None \
+                and r.get("bloco") in ("principal", None) and not r.get("verdade_esperada"):
+            ustar[r["query_id"]] = int(r["U_estrela"])
+    for qid in sorted(ustar):
+        q = queries.get(qid)
+        if q is None or q["base"] not in bases or q["classe_inicial"] != "aberta" or int(q["m"]) != 20:
+            continue
+        c = A.cell_of(q["rotulos"][0])
+        out["suplemento"].append({"base": c["base"], "semente_celula": c["semente_celula"], "m": 20,
+                                  "representacao": c["representacao"], "rho": c["rho"],
+                                  "erro_caro": q.get("erro_caro", "FN"), "papel_base": "avaliacao",
+                                  "K_fixo": ustar[qid], "bloco": "suplemento", "consulta_origem": qid})
+    return out
+
+
+SUPPORT_METHODS = ("D-sub-R", "P3")
+
+
+def support_jobs(queries: dict, controls: list[dict], truth: dict, budget: float = 600.0):
+    """D-sub-R and P3, one run each, on every open query of the support blocks."""
+    from . import campaign
+    first = [campaign.job(mth, q["query_id"], 0, budget,
+                          extra={"verdade_esperada": truth[q["query_id"]], "fase": 0,
+                                 "deve_decidir": mth == "D-sub-R" and truth[q["query_id"]] == "NO-GO"})
+             for q in controls for mth in SUPPORT_METHODS]
+    sel = sorted((q for q in queries.values() if q["classe_inicial"] == "aberta" and q.get("bloco_apoio")),
+                 key=lambda q: q["query_id"])
+    jobs = [campaign.job(mth, q["query_id"], 0, budget, extra={"bloco": q["bloco_apoio"]})
+            for q in sel for mth in SUPPORT_METHODS]
+    return first, jobs
