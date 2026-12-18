@@ -96,9 +96,19 @@ def root_certificates(runs, queries) -> list[str]:
 
 
 def mechanism(runs) -> list[str]:
-    rs = [r for r in runs if r.get("metodo") == "MECANISMO" and r.get("medidas")]
+    from .mechanism import REGION_LIMIT, concluded, region_seconds
+    allr = [r for r in runs if r.get("metodo") == "MECANISMO" and r.get("medidas")]
+    rs = [r for r in allr if concluded(r["medidas"])]
+    cut = [r for r in allr if not concluded(r["medidas"])]
+    steps = Counter((r["medidas"].get("etapa_interrompida") or "tempo_total") for r in cut)
+    by_base = Counter(r.get("base") or "?" for r in cut)
     out = ["## Mechanism sample (Section 11.3)", "",
-           f"Regions with a record: {len(rs)}. Closed: bound <= K. The flow stops at the target for 'closed'; its "
+           f"Regions with a record: {len(allr)}; concluded within {REGION_LIMIT:.0f} s: {len(rs)}; not concluded: "
+           f"{len(cut)} (step: {dict(steps) or 'none'}; dataset: {dict(by_base) or 'none'}). The same rule applies "
+           f"to the regions measured before the limit (PO-D64): total time above {REGION_LIMIT:.0f} s means not "
+           f"concluded. Median region time among the concluded: {_med([region_seconds(r['medidas']) for r in rs], 1)} s. "
+           "Everything below uses the concluded regions only.", "",
+           f"Concluded regions: {len(rs)}. Closed: bound <= K. The flow stops at the target for 'closed'; its "
            "value is attributed only when taken to the maximum. LP: cutting planes with Gurobi, 600 s; the "
            "comparison of values is conditioned on the LP ending.", "",
            "| Rep | Bound | Regions | Closed | Median time (s) |", "|---|---|---|---|---|"]
@@ -219,6 +229,7 @@ def report(sections: dict, root: str = ".") -> str:
                 q = Q.get(r.get("query_id"))
                 if q:
                     r["representacao"] = q["representacao"]
+                    r["base"] = q["base"]
             out += fn(runs)
         else:
             out += fn(runs, Q)

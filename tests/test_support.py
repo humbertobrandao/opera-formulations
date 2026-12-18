@@ -25,6 +25,34 @@ def test_regions_are_the_same_in_p_and_r_and_have_the_planned_depths():
     assert mechanism.regions("bank", 26) != r1
 
 
+def test_mechanism_region_limit_marks_the_region_not_concluded():
+    """PO-D64: with no time left, the region stops at the first step that has a
+    limit and is not concluded; with the limit, the same region is concluded and
+    its measures equal those without a limit. Old records (no t_regiao_s) are
+    judged by the sum of their times."""
+    rng = np.random.default_rng(64)
+    prof = random_profiles(rng, max_m=7, max_n=12, top=5, max_w=4)
+    while prof.m < 3:
+        prof = random_profiles(rng, max_m=7, max_n=12, top=5, max_w=4)
+    K = enumerate_all(prof).optimum.value
+    path = [[0, 1], [1, 0]]
+    cut = mechanism.measure(prof, K, path, region_limit=0.0)
+    assert cut["concluida"] is False and cut["etapa_interrompida"] == "rede_restrita"
+    assert "rede_completa" not in cut and not mechanism.concluded(cut)
+    full = mechanism.measure(prof, K, path)
+    free = mechanism.measure(prof, K, path, region_limit=None)
+    assert full["concluida"] and mechanism.concluded(full) and full["etapa_interrompida"] is None
+    for key in ("rede_restrita", "rede_completa"):
+        assert {k: v for k, v in full[key].items() if not k.startswith("t_")} == \
+               {k: v for k, v in free[key].items() if not k.startswith("t_")}
+    old = {"t_H_int_s": 1.0, "rede_restrita": {"t_rede_s": 1.0, "t_fluxo_alvo_s": 1.0, "t_fluxo_max_s": 1.0},
+           "rede_completa": {"t_rede_s": 1.0, "t_fluxo_alvo_s": 1.0, "t_fluxo_max_s": 7000.0},
+           "caminho_herdado": {"t_caminho_herdado_s": 1.0}, "LP": {"t_total_s": 600.0}, "t_max_regiao_s": 60.0}
+    assert mechanism.region_seconds(old) == 7667.0 and not mechanism.concluded(old)
+    old["rede_completa"]["t_fluxo_max_s"] = 1.0
+    assert mechanism.concluded(old)
+
+
 def test_mechanism_bounds_are_valid_and_ordered():
     """In every region: the complete network bound <= the restricted one; both
     and H_int are >= the true maximum of the region; 'fechou' only when the
