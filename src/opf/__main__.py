@@ -1342,6 +1342,38 @@ def cmd_support_report(args) -> int:
     return 0
 
 
+def cmd_test_partition_report(args) -> int:
+    """PO-D61/62: rules fixed on the audit, evaluated once on the test partition (descriptive)."""
+    from . import analysis as A
+    from . import campaign, test_partition as TP
+    from .final_plan import EVALUATION
+    from .registry import read_jsonl
+    camp = campaign.Campaign(args.campaign)
+    Q = {q["query_id"]: q for q in read_jsonl(camp.info["consultas"])}
+    main = [r for r in camp.collect_with_plan() if r.get("metodo") != "SONDA"
+            and not (r.get("papel") == "controle" or r.get("verdade_esperada"))]
+    extra = []
+    for c in args.truth_campaigns:
+        extra += [r for r in campaign.Campaign(c).collect_with_plan() if not r.get("verdade_esperada")]
+    truth = A.truth_of(A.truth_events(main + extra))
+    go_rules = {}
+    for r in [r for r in main if r.get("bloco") in ("principal", None)] + extra:
+        if r.get("veredito") == "GO" and r.get("regra_GO"):
+            go_rules.setdefault(r["query_id"], []).append((r["metodo"], r["regra_GO"]))
+    cells = TP.run(Q, truth, go_rules, args.pools, EVALUATION, audit_only=args.audit_only)
+    if args.audit_only:
+        say("test-partition-report", f"audit checks passed on every cell; the test partition was not read")
+        return 0
+    os.makedirs(args.out_dir, exist_ok=True)
+    A.write_jsonl(os.path.join(args.out_dir, "celulas_teste.jsonl"), cells)
+    rows = TP.summarize(cells)
+    with open(os.path.join(args.out_dir, "resumo_teste.json"), "w", encoding="utf-8") as fh:
+        json.dump(rows, fh, indent=1, sort_keys=True)
+    for r in rows:
+        print(json.dumps(r, sort_keys=True))
+    return 0
+
+
 def cmd_rerun_plan(args) -> int:
     """Rerun given jobs of a campaign in a new campaign (controls stay controls)."""
     from . import campaign
@@ -1790,6 +1822,12 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--campaign", default="results/campaigns/avaliacao")
     p.add_argument("--campaigns-dir", default="results/campaigns")
     p.add_argument("--out-dir", default="results/avaliacao/relatorio_apoio")
+    p = sub.add_parser("test-partition-report", help="rules fixed on the audit, evaluated once on the test partition")
+    p.add_argument("--campaign", default="results/campaigns/avaliacao")
+    p.add_argument("--truth-campaigns", nargs="*", default=["results/campaigns/verdade-avaliacao"])
+    p.add_argument("--pools", default="data/pools")
+    p.add_argument("--out-dir", default="results/avaliacao/particao_teste")
+    p.add_argument("--audit-only", action="store_true")
     p = sub.add_parser("rerun-plan", help="rerun given jobs of a campaign in a new campaign")
     p.add_argument("--campaign", required=True)
     p.add_argument("--jobs", nargs="+", required=True)
@@ -1824,7 +1862,7 @@ def main(argv: list[str] | None = None) -> int:
             "ablation-plan": cmd_ablation_plan, "root-cert-plan": cmd_root_cert_plan,
             "mechanism-plan": cmd_mechanism_plan, "support-screen-plan": cmd_support_screen_plan,
             "support-registry": cmd_support_registry, "support-plan": cmd_support_plan,
-            "support-report": cmd_support_report}[args.command](args)
+            "support-report": cmd_support_report, "test-partition-report": cmd_test_partition_report}[args.command](args)
 
 
 if __name__ == "__main__":

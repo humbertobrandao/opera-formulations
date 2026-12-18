@@ -25,6 +25,34 @@ def test_regions_are_the_same_in_p_and_r_and_have_the_planned_depths():
     assert mechanism.regions("bank", 26) != r1
 
 
+def test_mechanism_region_limit_marks_the_region_not_concluded():
+    """PO-D64: with no time left, the region stops at the first step that has a
+    limit and is not concluded; with the limit, the same region is concluded and
+    its measures equal those without a limit. Old records (no t_regiao_s) are
+    judged by the sum of their times."""
+    rng = np.random.default_rng(64)
+    prof = random_profiles(rng, max_m=7, max_n=12, top=5, max_w=4)
+    while prof.m < 3:
+        prof = random_profiles(rng, max_m=7, max_n=12, top=5, max_w=4)
+    K = enumerate_all(prof).optimum.value
+    path = [[0, 1], [1, 0]]
+    cut = mechanism.measure(prof, K, path, region_limit=0.0)
+    assert cut["concluida"] is False and cut["etapa_interrompida"] == "rede_restrita"
+    assert "rede_completa" not in cut and not mechanism.concluded(cut)
+    full = mechanism.measure(prof, K, path)
+    free = mechanism.measure(prof, K, path, region_limit=None)
+    assert full["concluida"] and mechanism.concluded(full) and full["etapa_interrompida"] is None
+    for key in ("rede_restrita", "rede_completa"):
+        assert {k: v for k, v in full[key].items() if not k.startswith("t_")} == \
+               {k: v for k, v in free[key].items() if not k.startswith("t_")}
+    old = {"t_H_int_s": 1.0, "rede_restrita": {"t_rede_s": 1.0, "t_fluxo_alvo_s": 1.0, "t_fluxo_max_s": 1.0},
+           "rede_completa": {"t_rede_s": 1.0, "t_fluxo_alvo_s": 1.0, "t_fluxo_max_s": 7000.0},
+           "caminho_herdado": {"t_caminho_herdado_s": 1.0}, "LP": {"t_total_s": 600.0}, "t_max_regiao_s": 60.0}
+    assert mechanism.region_seconds(old) == 7667.0 and not mechanism.concluded(old)
+    old["rede_completa"]["t_fluxo_max_s"] = 1.0
+    assert mechanism.concluded(old)
+
+
 def test_mechanism_bounds_are_valid_and_ordered():
     """In every region: the complete network bound <= the restricted one; both
     and H_int are >= the true maximum of the region; 'fechou' only when the
@@ -167,3 +195,30 @@ def test_synthetic_cells_screen_and_run_in_campaigns(tmp_path):
     recs = campaign.Campaign(run).collect_with_plan()
     assert len(recs) == len(opened) and all(r.get("falha") in (None, "limite_de_busca") for r in recs)
     assert all(r["status_verificador"] == "VALIDO" for r in recs if r["veredito"] == "NO-GO")
+
+
+def test_test_partition_maps_and_reference():
+    """PO-D61: the rank map reproduces the ranks of the audit; the reference
+    rule has the value of reference_h0; the GO rule is chosen by utility, then
+    by the method order."""
+    from opf import test_partition as TP
+    from opf.evaluate import reference_h0
+    from opf.instance import Payoffs, aggregate, quantize, upper_ranks
+    rng = np.random.default_rng(5)
+    for _ in range(30):
+        n, m = int(rng.integers(20, 200)), int(rng.integers(2, 8))
+        prob = rng.random((n, m))
+        y = (rng.random(n) < 0.3).astype(np.int64)
+        pay = Payoffs(int(rng.choice([1, 5, 20])), 1)
+        P = quantize(prob, 1000)
+        assert np.array_equal(TP.represent(P, P, "R", 1000, pay), upper_ranks(P))
+        h0 = TP.reference_rule(P, y, pay)
+        assert h0["valor"] == reference_h0(aggregate(P, y, pay))
+        assert TP.apply_reference(h0, P, y, pay) == h0["valor"]
+        Pt = quantize(rng.random((50, m)), 1000)
+        r = TP.represent(P, Pt, "R", 1000, pay)
+        assert (r >= 0).all() and (r <= n - 1).all()
+    rules = [("P3", {"x": [1], "t": 1, "V": 10}), ("D-sub-R", {"x": [0], "t": 1, "V": 10}),
+             ("M-max", {"x": [1], "t": 2, "V": 12})]
+    assert TP.choose_go_rule(rules)[0] == "M-max"
+    assert TP.choose_go_rule(rules[:2])[0] == "D-sub-R"

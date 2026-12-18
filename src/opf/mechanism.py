@@ -18,6 +18,11 @@ In each region, against the operational K of the query:
     cost of the last child;
   - H_LP of reference (cutting planes, Gurobi, 600 s) and whether the LP ended;
   - the maximum of the region by a sub-MIP (S1 maximizing, columns fixed, 60 s).
+Each region has a wall-clock limit of REGION_LIMIT seconds (PO-D64). The flows
+and the inherited path stop at the deadline (checked between phases), and the
+LP and the sub-MIP get at most the time left. A region is concluded when every
+measure ran with its own limits and the total time is within REGION_LIMIT;
+concluded() applies the same rule to records made before the limit existed.
 The sample is a diagnostic of how the bounds change with the fixings; it is not
 a representative sample of the nodes the search visits.
 """
@@ -43,6 +48,7 @@ PER_DEPTH = 3
 RESTRICT = 1.4
 LP_LIMIT = 600.0
 MIP_LIMIT = 60.0
+REGION_LIMIT = 7200.0
 
 
 def region_seed(base: str, m: int) -> int:
@@ -63,7 +69,7 @@ def regions(base: str, m: int) -> list[dict]:
     return out
 
 
-def _network(prof, K: int, keep, path, tau: int) -> dict:
+def _network(prof, K: int, keep, path, tau: int, deadline: float | None = None) -> dict:
     t0 = time.perf_counter()
     st = PairState(prof, positives=keep)
     for j, v in path:
@@ -73,15 +79,21 @@ def _network(prof, K: int, keep, path, tau: int) -> dict:
     t_build = time.perf_counter() - t0
     out = {"positivos": int(st.pos_index.size), "pares_forcados": int(len(arcs)), "t_rede_s": t_build}
     g = np.zeros(len(arcs), dtype=np.int64)
-    r = flow.augment_arcs(arcs, st.w_pos, st.c_neg, g, target=max(0, tau))
-    out.update(fechou=bool(r.reached), t_fluxo_alvo_s=r.seconds)
+    r = flow.augment_arcs(arcs, st.w_pos, st.c_neg, g, target=max(0, tau), deadline=deadline)
+    out.update(fechou=bool(r.reached), t_fluxo_alvo_s=r.seconds, interrompida=bool(r.timed_out))
+    if r.timed_out:
+        out.update(v_max=None, H=None, t_fluxo_max_s=None)
+        return out
     g = np.zeros(len(arcs), dtype=np.int64)
-    r = flow.augment_arcs(arcs, st.w_pos, st.c_neg, g, target=None)
+    r = flow.augment_arcs(arcs, st.w_pos, st.c_neg, g, target=None, deadline=deadline)
+    if r.timed_out:
+        out.update(v_max=None, H=None, t_fluxo_max_s=r.seconds, interrompida=True)
+        return out
     out.update(v_max=int(r.value), H=int(prof.h_free) - int(r.value), t_fluxo_max_s=r.seconds)
     return out
 
 
-def _inherited_path(prof, K: int, keep, path, tau: int) -> dict:
+def _inherited_path(prof, K: int, keep, path, tau: int, deadline: float | None = None) -> dict:
     """Cost of reaching the region as the search does: flow at the root, then
     each fixing inheriting the flow of its parent (restricted network)."""
     t0 = time.perf_counter()
@@ -89,22 +101,27 @@ def _inherited_path(prof, K: int, keep, path, tau: int) -> dict:
     P, Q = st.Mmax.shape
     arcs = flow.Arcs(st.forced_keys(), P, Q)
     g = np.zeros(len(arcs), dtype=np.int64)
-    flow.augment_arcs(arcs, st.w_pos, st.c_neg, g, target=max(0, tau))
+    r = flow.augment_arcs(arcs, st.w_pos, st.c_neg, g, target=max(0, tau), deadline=deadline)
     last = time.perf_counter() - t0
     closed_at = None
+    stopped = bool(r.timed_out)
     for k, (j, v) in enumerate(path):
+        if stopped or (deadline is not None and time.perf_counter() > deadline):
+            stopped = True
+            break
         t1 = time.perf_counter()
         nz = np.flatnonzero(g)
         keys, vals = arcs.keys[nz], g[nz]
         st.fix(j, v)
         arcs = flow.Arcs(st.forced_keys(), P, Q)
         g = arcs.inherit(keys, vals)
-        r = flow.augment_arcs(arcs, st.w_pos, st.c_neg, g, target=max(0, tau))
+        r = flow.augment_arcs(arcs, st.w_pos, st.c_neg, g, target=max(0, tau), deadline=deadline)
         last = time.perf_counter() - t1
+        stopped = stopped or bool(r.timed_out)
         if r.reached and closed_at is None:
             closed_at = k + 1
-    return {"t_caminho_herdado_s": time.perf_counter() - t0, "t_ultimo_filho_herdado_s": last,
-            "fechou_no_caminho_na_profundidade": closed_at}
+    return {"t_caminho_herdado_s": time.perf_counter() - t0, "t_ultimo_filho_herdado_s": None if stopped else last,
+            "fechou_no_caminho_na_profundidade": closed_at, "interrompido": stopped}
 
 
 def _region_max(session, prof, path, limit: float) -> dict:
@@ -123,25 +140,81 @@ def _region_max(session, prof, path, limit: float) -> dict:
             "max_regiao_otimo": int(model.Status) == 2}
 
 
-def measure(prof, K: int, path, session=None, lp_limit: float = LP_LIMIT, mip_limit: float = MIP_LIMIT) -> dict:
+def measure(prof, K: int, path, session=None, lp_limit: float = LP_LIMIT, mip_limit: float = MIP_LIMIT,
+            region_limit: float | None = REGION_LIMIT) -> dict:
+    t_reg = time.perf_counter()
+    deadline = None if region_limit is None else t_reg + float(region_limit)
     tau = int(prof.h_free) - int(K)
     F1 = [j for j, v in path if v == 1]
     F0 = [j for j, v in path if v == 0]
-    out = {"K": int(K), "tau": tau, "H_livre": int(prof.h_free)}
+    out = {"K": int(K), "tau": tau, "H_livre": int(prof.h_free), "limite_regiao_s": region_limit,
+           "concluida": True, "etapa_interrompida": None}
+
+    def left() -> float:
+        return float("inf") if deadline is None else deadline - time.perf_counter()
+
+    def finish(step: str | None) -> dict:
+        if step is not None:
+            out["concluida"], out["etapa_interrompida"] = False, step
+        out["t_regiao_s"] = time.perf_counter() - t_reg
+        return out
+
     t = time.perf_counter()
     out["H_int"] = int(h_int(prof, F1, F0))
     out["t_H_int_s"] = time.perf_counter() - t
     out["fechou_int"] = out["H_int"] <= K
     keep = restricted_positives(prof, K, RESTRICT) if tau > 0 else None
-    out["rede_restrita"] = _network(prof, K, keep, path, tau)
-    out["rede_completa"] = _network(prof, K, None, path, tau)
-    out["caminho_herdado"] = _inherited_path(prof, K, keep, path, tau)
+    for key, kept in (("rede_restrita", keep), ("rede_completa", None)):
+        if left() <= 0:
+            return finish(key)
+        out[key] = _network(prof, K, kept, path, tau, deadline)
+        if out[key]["interrompida"]:
+            return finish(key)
+    if left() <= 0:
+        return finish("caminho_herdado")
+    out["caminho_herdado"] = _inherited_path(prof, K, keep, path, tau, deadline)
+    if out["caminho_herdado"]["interrompido"]:
+        return finish("caminho_herdado")
     if session is not None:
         from .p3 import lp3_reference
-        lp = lp3_reference(prof, F1, F0, backend="gurobi", session=session, time_limit=lp_limit)
+        rem = left()
+        if rem <= 0:
+            return finish("LP")
+        lim = min(lp_limit, rem)
+        lp = lp3_reference(prof, F1, F0, backend="gurobi", session=session, time_limit=lim)
         val = lp.get("valor")
         out["LP"] = {"valor": val, "estado": lp["estado"], "terminou": lp["estado"] == "completa",
                      "rodadas": lp["rodadas"], "cortes": lp["cortes"], "t_total_s": lp["t_total_s"],
-                     "fechou": val is not None and math.floor(val + 1e-6) <= K}
-        out.update(_region_max(session, prof, path, mip_limit))
-    return out
+                     "fechou": val is not None and math.floor(val + 1e-6) <= K, "limite_s": lim}
+        if lim < lp_limit and not out["LP"]["terminou"]:
+            return finish("LP")
+        rem = left()
+        if rem <= 0:
+            return finish("max_regiao")
+        lim = min(mip_limit, rem)
+        out.update(_region_max(session, prof, path, lim))
+        out["max_regiao_limite_s"] = lim
+        if lim < mip_limit and not out["max_regiao_otimo"]:
+            return finish("max_regiao")
+    return finish(None)
+
+
+def region_seconds(med: dict) -> float:
+    """Total time of a region: recorded when the limit existed, otherwise the sum
+    of the times of its measures (records made before PO-D64)."""
+    if med.get("t_regiao_s") is not None:
+        return float(med["t_regiao_s"])
+    tot = float(med.get("t_H_int_s") or 0.0)
+    for key in ("rede_restrita", "rede_completa"):
+        n = med.get(key) or {}
+        tot += sum(float(n.get(k) or 0.0) for k in ("t_rede_s", "t_fluxo_alvo_s", "t_fluxo_max_s"))
+    tot += float((med.get("caminho_herdado") or {}).get("t_caminho_herdado_s") or 0.0)
+    tot += float((med.get("LP") or {}).get("t_total_s") or 0.0)
+    tot += float(med.get("t_max_regiao_s") or 0.0)
+    return tot
+
+
+def concluded(med: dict, limit: float = REGION_LIMIT) -> bool:
+    """Same rule for every record: all measures ran with their own limits and
+    the region took at most `limit` seconds."""
+    return bool(med.get("concluida", True)) and region_seconds(med) <= limit
