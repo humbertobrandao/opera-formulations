@@ -1374,6 +1374,29 @@ def cmd_test_partition_report(args) -> int:
     return 0
 
 
+def cmd_verify_certificates(args) -> int:
+    """Rebuild each instance from its pool and check every certificate of the
+    campaigns with the independent verifier (reproduction from the published data)."""
+    from . import reproduce
+    tag = "verify-certificates"
+    bad = 0
+    summary = []
+    for c in args.campaigns:
+        res = reproduce.verify_campaign(c, every=args.every, offset=args.offset,
+                                        log=lambda m, c=c: say(tag, f"{os.path.basename(c)}: {m}"))
+        summary.append(res)
+        bad += len(res["falhas"])
+        say(tag, f"{res['campanha']}: {res['validos']} of {res['certificados']} certificate(s) VALIDO, "
+                 f"{len(res['falhas'])} failure(s)")
+        for f in res["falhas"][:20]:
+            say(tag, f"  FAIL {f['job_id']} {f['query_id']}: {f['motivo']}")
+    if args.out:
+        os.makedirs(os.path.dirname(args.out) or ".", exist_ok=True)
+        with open(args.out, "w", encoding="utf-8") as fh:
+            json.dump(summary, fh, indent=1)
+    return 1 if bad else 0
+
+
 def cmd_rerun_plan(args) -> int:
     """Rerun given jobs of a campaign in a new campaign (controls stay controls)."""
     from . import campaign
@@ -1822,6 +1845,11 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--campaign", default="results/campaigns/avaliacao")
     p.add_argument("--campaigns-dir", default="results/campaigns")
     p.add_argument("--out-dir", default="results/avaliacao/relatorio_apoio")
+    p = sub.add_parser("verify-certificates", help="rebuild the instances and check every certificate of campaigns")
+    p.add_argument("campaigns", nargs="+")
+    p.add_argument("--every", type=int, default=1, help="check one record in every k (default: all)")
+    p.add_argument("--offset", type=int, default=0)
+    p.add_argument("--out", default=None)
     p = sub.add_parser("test-partition-report", help="rules fixed on the audit, evaluated once on the test partition")
     p.add_argument("--campaign", default="results/campaigns/avaliacao")
     p.add_argument("--truth-campaigns", nargs="*", default=["results/campaigns/verdade-avaliacao"])
@@ -1862,7 +1890,8 @@ def main(argv: list[str] | None = None) -> int:
             "ablation-plan": cmd_ablation_plan, "root-cert-plan": cmd_root_cert_plan,
             "mechanism-plan": cmd_mechanism_plan, "support-screen-plan": cmd_support_screen_plan,
             "support-registry": cmd_support_registry, "support-plan": cmd_support_plan,
-            "support-report": cmd_support_report, "test-partition-report": cmd_test_partition_report}[args.command](args)
+            "support-report": cmd_support_report, "test-partition-report": cmd_test_partition_report,
+            "verify-certificates": cmd_verify_certificates}[args.command](args)
 
 
 if __name__ == "__main__":
