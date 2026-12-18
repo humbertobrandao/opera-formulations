@@ -25,6 +25,12 @@ reference and the utility target. Later deliveries add the classifier pools,
 the primal search, the bounds and the query screening, the branch-and-bound
 with certificates and the verifier, the comparators, and the pilot.
 
+## Reproduction
+
+`REPRODUCING.md` explains how to download the data of the article from the
+release (pools, campaign records, certificates), check every certificate with
+the independent verifier and recompute the reports.
+
 ## Layout
 
 ```
@@ -32,6 +38,8 @@ docker/Dockerfile          images: highs (record) and gurobi (comparators)
 tools/run.sh               single entry point; every command runs inside an image
 tools/campaign.py          campaign supervisor on the host: long-lived workers pinned to cores
 tools/status.sh            is anything still running, campaign progress, last log lines
+tools/repro_pack.py        pack the data of the article into release parts (MANIFEST.json, SHA-256)
+tools/repro_fetch.py       download, check and reassemble those parts
 tools/repo_check.py        compliance checker (run before and after each campaign)
 tools/repo_check_selftest.py
 NAMES.md                   campaign labels (field metodo) and the method names used in the paper
