@@ -222,6 +222,13 @@ def report(sections: dict, root: str = ".") -> str:
         camp, Q = sections[name]
         out += [f"_Campaign `{name}`: {_progress(camp)}._", ""]
         runs = camp.collect_with_plan()
+        if name == "apoio" and sections.get("apoio_reruns"):
+            reruns = sections["apoio_reruns"]
+            n_old = sum(r.get("falha") == "processo_encerrado" for r in runs)
+            runs = [reruns.get(r["job_id"], r) if r.get("falha") == "processo_encerrado" else r for r in runs]
+            out += [f"_Records closed by a crashed worker before the run (`processo_encerrado`): {n_old}; "
+                    f"replaced by the rerun of the same job in campaign `apoio-orfaos`: "
+                    f"{sum(1 for r in runs if r.get('rerun_de'))}._", ""]
         if name == "ablacoes":
             out += ablations(runs, main_byq or {}, Q)
         elif name == "mecanismo":

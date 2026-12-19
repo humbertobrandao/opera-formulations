@@ -268,3 +268,25 @@ def test_lp_finished_requires_the_lp_limit():
     assert mechanism.lp_finished(med)
     assert not mechanism.lp_finished({"LP": {"terminou": False, "t_total_s": 10.0}})
     assert not mechanism.lp_finished({})
+
+
+def test_instance_cache_keeps_tree_and_heterogeneous_pools_apart(monkeypatch, tmp_path):
+    """The same dataset and seed have two pools; the cache must not hand the one
+    loaded first to a query of the other kind (18/12/2026, support blocks)."""
+    from types import SimpleNamespace
+    from opf import campaign
+    loads = []
+
+    def fake_load(root, base, seed, kind="arvores"):
+        loads.append(kind)
+        return {"sha256": f"sha-{kind}"}
+
+    monkeypatch.setattr(pilot, "load_pool", fake_load)
+    monkeypatch.setattr(pilot, "cell_instance", lambda pool, *a, **k: (SimpleNamespace(profiles=pool["sha256"]), None))
+    monkeypatch.setattr(campaign.InstanceCache, "_store", lambda self, qid, q, prof: (prof, qid))
+    qs = {k: {"query_id": k, "tipo_pool": k, "base": "bank", "semente_celula": 0, "registro_sha256": f"sha-{k}",
+              "representacao": "P", "m": 20, "rho": 1} for k in ("arvores", "heterogeneo")}
+    cache = campaign.InstanceCache(SimpleNamespace(dir=str(tmp_path), info={}), qs)
+    assert cache.get("arvores")[0] == "sha-arvores"
+    assert cache.get("heterogeneo")[0] == "sha-heterogeneo"
+    assert loads == ["arvores", "heterogeneo"]

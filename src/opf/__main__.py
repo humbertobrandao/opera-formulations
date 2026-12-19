@@ -1334,6 +1334,16 @@ def cmd_support_report(args) -> int:
             c = campaign.Campaign(d)
             sections[name] = (c, {q["query_id"]: q for q in read_jsonl(c.info["consultas"])} if c.info.get("consultas")
                               else Qmain)
+    orf = os.path.join(args.campaigns_dir, "apoio-orfaos")
+    if "apoio" in sections and os.path.exists(os.path.join(orf, "plan.jsonl")):
+        c = campaign.Campaign(orf)
+        origin = {j["job_id"]: j.get("origem") for j in c.plan}
+        reruns = {}
+        for r in c.collect_with_plan():
+            o = origin.get(r["job_id"])
+            if o:
+                reruns[o] = dict(r, rerun_de=o)
+        sections["apoio_reruns"] = reruns
     text = support_report.report(sections)
     os.makedirs(args.out_dir, exist_ok=True)
     with open(os.path.join(args.out_dir, "relatorio_apoio.md"), "w", encoding="utf-8") as fh:

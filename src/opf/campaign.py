@@ -291,9 +291,11 @@ class InstanceCache:
         q = self.queries[qid]
         if q.get("tipo_pool"):
             from . import pilot
-            key = (q["base"], int(q["semente_celula"]))
+            # The kind is part of the key: the same dataset and seed have a tree pool and
+            # a heterogeneous pool (support blocks, 18/12/2026: 36 jobs stopped here).
+            key = (q["base"], int(q["semente_celula"]), q["tipo_pool"])
             if key not in self.registers:
-                self.registers[key] = pilot.load_pool("data/pools", *key, kind=q["tipo_pool"])
+                self.registers[key] = pilot.load_pool("data/pools", key[0], key[1], kind=key[2])
             pool = self.registers[key]
             if pool["sha256"] != q["registro_sha256"]:
                 raise RuntimeError(f"the pool of {qid} differs from the one screened")
