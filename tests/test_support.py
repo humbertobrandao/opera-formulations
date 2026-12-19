@@ -222,3 +222,49 @@ def test_test_partition_maps_and_reference():
              ("M-max", {"x": [1], "t": 2, "V": 12})]
     assert TP.choose_go_rule(rules)[0] == "M-max"
     assert TP.choose_go_rule(rules[:2])[0] == "D-sub-R"
+
+
+def test_chunked_separation_equals_one_call_and_stops_at_the_deadline(monkeypatch):
+    """The LP of the mechanism sample checks its time limit between chunks of
+    pairs; without reaching the deadline the cuts are identical to one call."""
+    import time
+    from opf import p3
+    rng = np.random.default_rng(7)
+    seen = 0
+    for _ in range(60):
+        prof = random_profiles(rng, max_m=7, max_n=14, top=6, max_w=4)
+        if prof.m < 3 or prof.positive.size == 0 or prof.negative.size == 0:
+            continue
+        A = np.ascontiguousarray(prof.A, dtype=np.int64)
+        pos, neg = prof.positive.astype(np.int64), prof.negative.astype(np.int64)
+        zbar = rng.random(prof.N)
+        xbar = rng.random(prof.m)
+        P, Nn, D = p3._candidate_pairs(pos, neg, zbar, 0, p3.TOL)
+        if P.size < 3:
+            continue
+        ref = p3._fractional_separation(A, P, Nn, D, xbar, 0, p3.LP3_DP_LIMIT, p3.TOL)
+        monkeypatch.setattr(p3, "SEPARATION_CHUNK", 2)
+        got = p3._fractional_separation_until(A, P, Nn, D, xbar, 0, p3.LP3_DP_LIMIT, p3.TOL,
+                                              time.perf_counter() + 3600)
+        assert got[5] is False
+        for a, b in zip(ref, got[:5]):
+            assert np.array_equal(a, b)
+        stop = p3._fractional_separation_until(A, P, Nn, D, xbar, 0, p3.LP3_DP_LIMIT, p3.TOL,
+                                               time.perf_counter() - 1)
+        assert stop[5] is True and stop[0].size == 0
+        monkeypatch.setattr(p3, "SEPARATION_CHUNK", 4096)
+        one = p3.lp3_reference(prof, (), (), backend="highs", time_limit=600.0)
+        monkeypatch.setattr(p3, "SEPARATION_CHUNK", 2)
+        two = p3.lp3_reference(prof, (), (), backend="highs", time_limit=600.0)
+        assert one["valor"] == two["valor"] and one["estado"] == two["estado"] and one["cortes"] == two["cortes"]
+        seen += 1
+    assert seen >= 10
+
+
+def test_lp_finished_requires_the_lp_limit():
+    med = {"LP": {"terminou": True, "t_total_s": 650.0}}
+    assert not mechanism.lp_finished(med)
+    med["LP"]["t_total_s"] = 599.0
+    assert mechanism.lp_finished(med)
+    assert not mechanism.lp_finished({"LP": {"terminou": False, "t_total_s": 10.0}})
+    assert not mechanism.lp_finished({})
