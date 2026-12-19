@@ -309,6 +309,43 @@ def _fractional_separation(A, P, Nn, D, xbar, mode, dp_limit, tol):
     return cut_p[:c], cut_n[:c], starts[:c + 1], cols_all[:starts[c]], need[:nneed]
 
 
+SEPARATION_CHUNK = 4096
+
+
+def _fractional_separation_until(A, P, Nn, D, xbar, mode, dp_limit, tol, deadline):
+    """_fractional_separation over the pairs in chunks of SEPARATION_CHUNK, with
+    the deadline (a time.perf_counter() value, or None) checked between chunks.
+    Each pair is separated on its own, so the result is identical to one call
+    when the deadline is not reached. Returns the five arrays and whether the
+    deadline stopped the separation."""
+    k = P.size
+    if deadline is None or k <= SEPARATION_CHUNK:
+        if deadline is not None and time.perf_counter() > deadline:
+            e = np.zeros(0, dtype=np.int64)
+            return e, e, np.zeros(1, dtype=np.int64), e, e, True
+        return (*_fractional_separation(A, P, Nn, D, xbar, mode, dp_limit, tol), False)
+    cps, cns, sts, colss, needs = [], [], [], [], []
+    offset_cols = 0
+    stopped = False
+    for lo in range(0, k, SEPARATION_CHUNK):
+        if time.perf_counter() > deadline:
+            stopped = True
+            break
+        hi = min(k, lo + SEPARATION_CHUNK)
+        cp, cn, st, cols, need = _fractional_separation(A, np.ascontiguousarray(P[lo:hi]),
+                                                        np.ascontiguousarray(Nn[lo:hi]),
+                                                        np.ascontiguousarray(D[lo:hi]), xbar, mode, dp_limit, tol)
+        cps.append(cp)
+        cns.append(cn)
+        sts.append(st[1:] + offset_cols)
+        colss.append(cols)
+        needs.append(need + lo)
+        offset_cols += int(cols.size)
+    cat = lambda xs: np.concatenate(xs) if xs else np.zeros(0, dtype=np.int64)
+    starts = np.concatenate([np.zeros(1, dtype=np.int64)] + sts) if sts else np.zeros(1, dtype=np.int64)
+    return cat(cps), cat(cns), starts, cat(colss), cat(needs), stopped
+
+
 def warm_up() -> float:
     """Compile and load every separation routine on a fixed toy instance."""
     t = time.perf_counter()
@@ -656,7 +693,13 @@ def lp3_reference(prof: Profiles, F1=(), F0=(), backend: str = "highs", session=
         xbar, zbar = np.asarray(sol[:m], dtype=float), np.asarray(sol[m:], dtype=float)
         t = time.perf_counter()
         P, Nn, D = _candidate_pairs(pos, neg, zbar, max_pairs, TOL)
-        cp, cn, st, cols, need = _fractional_separation(A, P, Nn, D, xbar, mode, LP3_DP_LIMIT, TOL)
+        deadline = None if time_limit is None else t0 + time_limit
+        cp, cn, st, cols, need, cut_short = _fractional_separation_until(A, P, Nn, D, xbar, mode, LP3_DP_LIMIT, TOL,
+                                                                         deadline)
+        if cut_short:              # the time limit stopped the separation: the last LP value stays, partial
+            out["t_separacao_s"] += time.perf_counter() - t
+            out["separacao_interrompida"] = True
+            break
         if max_pairs > 0 or mode != 0:
             finished_separators = False
         out["chamadas_separacao"] += 1

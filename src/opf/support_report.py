@@ -96,7 +96,7 @@ def root_certificates(runs, queries) -> list[str]:
 
 
 def mechanism(runs) -> list[str]:
-    from .mechanism import REGION_LIMIT, concluded, region_seconds
+    from .mechanism import REGION_LIMIT, concluded, lp_finished, region_seconds
     allr = [r for r in runs if r.get("metodo") == "MECANISMO" and r.get("medidas")]
     rs = [r for r in allr if concluded(r["medidas"])]
     cut = [r for r in allr if not concluded(r["medidas"])]
@@ -110,7 +110,7 @@ def mechanism(runs) -> list[str]:
            "Everything below uses the concluded regions only.", "",
            f"Concluded regions: {len(rs)}. Closed: bound <= K. The flow stops at the target for 'closed'; its "
            "value is attributed only when taken to the maximum. LP: cutting planes with Gurobi, 600 s; the "
-           "comparison of values is conditioned on the LP ending.", "",
+           "comparison of values is conditioned on the LP ending within its 600 s.", "",
            "| Rep | Bound | Regions | Closed | Median time (s) |", "|---|---|---|---|---|"]
     q_rep = lambda r: r.get("representacao")
     for rep in ("P", "R"):
@@ -127,7 +127,7 @@ def mechanism(runs) -> list[str]:
             ms = [r["medidas"] for r in sub]
             out.append(f"| {rep} | {name} | {len(ms)} | {sum(bool(closed(m)) for m in ms)} | {_med([tm(m) for m in ms], 3)} |")
     ms = [r["medidas"] for r in rs]
-    lp_end = [m for m in ms if (m.get("LP") or {}).get("terminou")]
+    lp_end = [m for m in ms if lp_finished(m)]
     both = sum(m["rede_completa"]["fechou"] and m["LP"]["fechou"] for m in lp_end)
     only_lp = sum((not m["rede_completa"]["fechou"]) and m["LP"]["fechou"] for m in lp_end)
     only_par = sum(m["rede_completa"]["fechou"] and not m["LP"]["fechou"] for m in lp_end)
@@ -222,6 +222,13 @@ def report(sections: dict, root: str = ".") -> str:
         camp, Q = sections[name]
         out += [f"_Campaign `{name}`: {_progress(camp)}._", ""]
         runs = camp.collect_with_plan()
+        if name == "apoio" and sections.get("apoio_reruns"):
+            reruns = sections["apoio_reruns"]
+            n_old = sum(r.get("falha") == "processo_encerrado" for r in runs)
+            runs = [reruns.get(r["job_id"], r) if r.get("falha") == "processo_encerrado" else r for r in runs]
+            out += [f"_Records closed by a crashed worker before the run (`processo_encerrado`): {n_old}; "
+                    f"replaced by the rerun of the same job in campaign `apoio-orfaos`: "
+                    f"{sum(1 for r in runs if r.get('rerun_de'))}._", ""]
         if name == "ablacoes":
             out += ablations(runs, main_byq or {}, Q)
         elif name == "mecanismo":

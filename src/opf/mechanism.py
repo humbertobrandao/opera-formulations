@@ -199,6 +199,14 @@ def measure(prof, K: int, path, session=None, lp_limit: float = LP_LIMIT, mip_li
     return finish(None)
 
 
+def lp_finished(med: dict, limit: float = LP_LIMIT) -> bool:
+    """The reference LP ended (no violated cover left) within its own limit.
+    Records made before the chunked separation could end the last round after
+    the limit and still be marked complete; the time test reads them the same way."""
+    lp = med.get("LP") or {}
+    return bool(lp.get("terminou")) and lp.get("t_total_s") is not None and float(lp["t_total_s"]) <= limit
+
+
 def region_seconds(med: dict) -> float:
     """Total time of a region: recorded when the limit existed, otherwise the sum
     of the times of its measures (records made before PO-D64)."""
