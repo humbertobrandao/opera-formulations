@@ -1,0 +1,1 @@
+{"T_neg_s": null, "T_qualquer_s": null, "codigo_saida_processo": 1, "dentro_do_orcamento": false, "falha": "processo_encerrado", "fim": "2026-12-03T16:50:07.288754Z", "job_id": "j06053", "metodo": "M-max", "nucleos": "6,7", "orcamento_s": 600.0, "ordem_plano": 6053, "papel": "medida", "query_id": "q9458705be2a65fc5", "semente": 0, "trabalhador": "t3", "veredito": "INCONCLUSIVO"}

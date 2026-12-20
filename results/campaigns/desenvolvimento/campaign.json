@@ -1,0 +1,25 @@
+{
+ "consultas": "results/desenvolvimento/queries.jsonl",
+ "controles": [
+  "q42511f706f12cf22",
+  "q8ae6f4e163ebd93a",
+  "q13508252486d98ee"
+ ],
+ "criado": "2026-12-04T22:21:24.788332Z",
+ "hash_consultas": "76076407bcaa3d52ca6f57be0db740849472eb4a4124310dc28fb4dc0d97af1a",
+ "metodos": [
+  "D-sub-R",
+  "P3",
+  "E0-G",
+  "PORT",
+  "P3+",
+  "M-max"
+ ],
+ "n_carga": 0,
+ "n_controles": 9,
+ "n_medidas": 1113,
+ "nome": "desenvolvimento",
+ "raiz_registros": ".",
+ "semente_ordem": 1113,
+ "tipo": "bloco_desenvolvimento"
+}

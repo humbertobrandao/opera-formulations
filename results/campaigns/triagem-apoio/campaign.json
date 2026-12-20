@@ -1,0 +1,19 @@
+{
+ "celulas_por_bloco": {
+  "escala": 144,
+  "pool_heterogeneo": 108,
+  "sensibilidade": 540,
+  "suplemento": 142
+ },
+ "consultas": null,
+ "criado": "2026-12-14T19:17:44.711345Z",
+ "hash_consultas": null,
+ "n_carga": 0,
+ "n_controles": 0,
+ "n_medidas": 934,
+ "nome": "triagem-apoio",
+ "origem": "results/campaigns/avaliacao",
+ "raiz_registros": ".",
+ "semente_ordem": 20261211,
+ "tipo": "triagem_apoio"
+}

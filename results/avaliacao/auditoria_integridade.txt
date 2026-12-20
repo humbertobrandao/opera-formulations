@@ -1,0 +1,9 @@
+plano 7877 registros 7877 sem registro []
+falhas Counter({('M-max', 'processo_encerrado'): 1, ('D-sub-R', 'processo_encerrado'): 1})
+commits Counter({'b1b80ea345e7bfe5e25607fad8386748328f8be5': 7875, None: 2})
+imagens Counter({"{'digest': 'sha256:": 7875, 'None': 2})
+arvore suja Counter({None: 7877})
+acima do orcamento [('j02936', 'PORT', 623), ('j03899', 'PORT', 617)]
+verificador Counter({'VALIDO': 1437, None: 132})
+duplicados no plano 0
+por metodo Counter({('P3', 'INCONCLUSIVO'): 1060, ('P3+', 'INCONCLUSIVO'): 1039, ('M-max', 'INCONCLUSIVO'): 1027, ('PORT', 'NO-GO'): 833, ('D-sub-R', 'NO-GO'): 736, ('D-sub-R', 'INCONCLUSIVO'): 567, ('E0-G', 'NO-GO'): 520, ('E0-G', 'INCONCLUSIVO'): 503, ('PORT', 'INCONCLUSIVO'): 469, ('M-max', 'NO-GO'): 280, ('P3+', 'NO-GO'): 277, ('P3', 'NO-GO'): 270, ('PORT', 'GO'): 63, ('M-max', 'GO'): 57, ('D-sub-R', 'GO'): 56, ('E0-G', 'GO'): 44, ('P3+', 'GO'): 40, ('P3', 'GO'): 36})

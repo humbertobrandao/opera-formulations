@@ -1,0 +1,19 @@
+{
+ "consultas": "results/avaliacao/queries_principal.jsonl",
+ "criado": "2026-12-09T23:24:21.348196Z",
+ "hash_consultas": "d3a47d9c5109dfe93b0f0651f1ea1c9bb35bdd03e96b2ed63f39e47fe44e2fba",
+ "metodos": [
+  "D-sub-BR0",
+  "D-sub-R-BR1",
+  "D-sub-R-fluxo-zero",
+  "D-sub-R-sem-poda"
+ ],
+ "n_carga": 0,
+ "n_controles": 12,
+ "n_medidas": 1336,
+ "nome": "ablacoes",
+ "origem": "results/campaigns/avaliacao",
+ "raiz_registros": ".",
+ "semente_ordem": 20261210,
+ "tipo": "ablacoes"
+}

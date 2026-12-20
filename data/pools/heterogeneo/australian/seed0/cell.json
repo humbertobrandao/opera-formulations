@@ -1,0 +1,78 @@
+{
+ "base": "australian",
+ "colunas_categoricas": 8,
+ "colunas_numericas": 6,
+ "contagens": {
+  "audit": {
+   "neg": 96,
+   "pos": 77
+  },
+  "development": {
+   "neg": 192,
+   "pos": 154
+  },
+  "fold0_train": {
+   "neg": 128,
+   "pos": 102
+  },
+  "fold0_validation": {
+   "neg": 64,
+   "pos": 52
+  },
+  "fold1_train": {
+   "neg": 128,
+   "pos": 103
+  },
+  "fold1_validation": {
+   "neg": 64,
+   "pos": 51
+  },
+  "fold2_train": {
+   "neg": 128,
+   "pos": 103
+  },
+  "fold2_validation": {
+   "neg": 64,
+   "pos": 51
+  },
+  "test": {
+   "low_information": false,
+   "neg": 95,
+   "pos": 76
+  }
+ },
+ "elegivel": true,
+ "erro_caro": "FN",
+ "falhas": {},
+ "modelos": 20,
+ "motivos_inelegivel": [],
+ "n": 690,
+ "n_auditoria": 173,
+ "positivos": 307,
+ "segundos_por_modelo": {
+  "ET1": 1.2029942376539111,
+  "ET2": 1.4398061661049724,
+  "HGB1": 0.6779716312885284,
+  "HGB2": 0.6945900525897741,
+  "HGB3": 0.6722776824608445,
+  "KNN1": 0.06363783963024616,
+  "KNN2": 0.0515922587364912,
+  "LR1": 0.06804291903972626,
+  "LR2": 0.0632679145783186,
+  "LR3": 0.07147942669689655,
+  "MLP1": 1.71442233864218,
+  "MLP2": 2.2717837523669004,
+  "MLP3": 2.2330269403755665,
+  "NB1": 0.04366836976259947,
+  "NB2": 0.04334285669028759,
+  "RF1": 1.621984270401299,
+  "RF2": 1.6350820921361446,
+  "RF3": 1.4100384199991822,
+  "SVM1": 0.048175069503486156,
+  "SVM2": 0.04922402184456587
+ },
+ "semente_celula": 0,
+ "sha256_registro": "7326d688dd40bc0a0dd94a0acdc0846e23ecf41f75b337bf5a5e5389f22f7834",
+ "t_total_s": 17.234014755114913,
+ "tipo": "heterogeneo"
+}

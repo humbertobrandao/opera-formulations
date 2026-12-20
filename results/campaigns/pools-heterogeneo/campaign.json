@@ -1,0 +1,11 @@
+{
+ "consultas": null,
+ "criado": "2026-11-22T04:12:31.209671Z",
+ "hash_consultas": null,
+ "n_carga": 0,
+ "n_medidas": 12,
+ "nome": "pools-heterogeneo",
+ "raiz_registros": ".",
+ "semente_ordem": 20261124,
+ "tipo": "pools"
+}

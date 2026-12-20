@@ -1,0 +1,11 @@
+{
+ "consultas": null,
+ "criado": "2026-11-22T04:12:30.895692Z",
+ "hash_consultas": null,
+ "n_carga": 0,
+ "n_medidas": 42,
+ "nome": "pools-arvores",
+ "raiz_registros": ".",
+ "semente_ordem": 20261123,
+ "tipo": "pools"
+}

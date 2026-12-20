@@ -1,0 +1,17 @@
+{
+ "consultas": "results/apoio/queries.jsonl",
+ "criado": "2026-12-18T13:09:49.622838Z",
+ "hash_consultas": "836e7cef6f58ee972a278fe18baabccb34468354f7febaa14f951d4f3113e00e",
+ "metodos": [
+  "D-sub-R",
+  "P3"
+ ],
+ "n_carga": 0,
+ "n_controles": 6,
+ "n_medidas": 810,
+ "nome": "apoio",
+ "origem": "results/campaigns/avaliacao",
+ "raiz_registros": ".",
+ "semente_ordem": 20261211,
+ "tipo": "blocos_de_apoio"
+}

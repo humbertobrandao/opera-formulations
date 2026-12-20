@@ -1,0 +1,3 @@
+# Installed on top of the highs image. The license is a WLS file mounted at run
+# time by tools/run.sh; without it gurobipy falls back to its size-limited license.
+gurobipy==14.0.0

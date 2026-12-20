@@ -1,0 +1,1 @@
+{"T_neg_s": null, "T_qualquer_s": null, "codigo_saida_processo": 1, "dentro_do_orcamento": false, "falha": "processo_encerrado", "fim": "2026-12-18T20:21:32.433573Z", "job_id": "j00406", "metodo": "P3", "nucleos": "10,11", "orcamento_s": 600.0, "ordem_plano": 406, "papel": "medida", "query_id": "qd0e0dc8e3ee8b856", "semente": 0, "trabalhador": "t5", "veredito": "INCONCLUSIVO"}

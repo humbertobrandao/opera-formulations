@@ -1,0 +1,17 @@
+{
+ "consultas": "results/avaliacao/queries_principal.jsonl",
+ "criado": "2026-12-04T22:05:08.343125Z",
+ "hash_consultas": "d3a47d9c5109dfe93b0f0651f1ea1c9bb35bdd03e96b2ed63f39e47fe44e2fba",
+ "jobs": [
+  "j00001",
+  "j06053"
+ ],
+ "n_carga": 0,
+ "n_controles": 1,
+ "n_medidas": 1,
+ "nome": "avaliacao-orfaos",
+ "origem": "results/campaigns/avaliacao",
+ "raiz_registros": ".",
+ "semente_ordem": 0,
+ "tipo": "repeticao_de_jobs"
+}

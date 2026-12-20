@@ -1,0 +1,2 @@
+{"classe": "cronometrada", "deve_decidir": true, "fase": 0, "gurobi": false, "job_id": "j00000", "metodo": "D-sub-R", "orcamento_s": 600.0, "ordem": 0, "origem": "j00001", "papel": "controle", "query_id": "q42511f706f12cf22", "semente": 0, "verdade_esperada": "NO-GO"}
+{"bloco": "principal", "classe": "cronometrada", "fase": 2, "gurobi": true, "job_id": "j00001", "metodo": "M-max", "orcamento_s": 600.0, "ordem": 1, "origem": "j06053", "papel": "medida", "query_id": "q9458705be2a65fc5", "semente": 0}

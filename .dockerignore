@@ -1,0 +1,9 @@
+# Build context: code, tests and tools only. Data and results are mounted at
+# run time and must never be baked into an image; licenses never enter it.
+.git
+data/
+results/
+**/__pycache__
+*.bundle
+*.lic
+.venv/

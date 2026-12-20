@@ -1,0 +1,23 @@
+{
+ "consultas": null,
+ "criado": "2026-11-28T16:21:51.492850Z",
+ "hash_consultas": null,
+ "n_carga": 0,
+ "n_controles": 0,
+ "n_medidas": 2916,
+ "nome": "triagem-avaliacao",
+ "orcamentos_W2": {
+  "100": 109050,
+  "20": 126270,
+  "22": 125680,
+  "24": 125089,
+  "26": 124499,
+  "28": 123909,
+  "30": 123318,
+  "32": 122728,
+  "50": 117415
+ },
+ "raiz_registros": ".",
+ "semente_ordem": 1111,
+ "tipo": "triagem_avaliacao"
+}

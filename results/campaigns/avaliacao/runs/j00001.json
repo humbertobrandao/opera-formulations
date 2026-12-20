@@ -1,0 +1,1 @@
+{"T_neg_s": null, "T_qualquer_s": null, "codigo_saida_processo": 1, "dentro_do_orcamento": false, "falha": "processo_encerrado", "fim": "2026-11-28T18:26:45.924498Z", "job_id": "j00001", "metodo": "D-sub-R", "nucleos": "6,7", "orcamento_s": 600.0, "ordem_plano": 1, "papel": "controle", "query_id": "q42511f706f12cf22", "semente": 0, "trabalhador": "t3", "veredito": "INCONCLUSIVO"}

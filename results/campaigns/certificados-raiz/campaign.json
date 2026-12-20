@@ -1,0 +1,13 @@
+{
+ "consultas": "results/avaliacao/queries_principal.jsonl",
+ "criado": "2026-12-09T23:24:21.722192Z",
+ "hash_consultas": "d3a47d9c5109dfe93b0f0651f1ea1c9bb35bdd03e96b2ed63f39e47fe44e2fba",
+ "n_carga": 0,
+ "n_controles": 0,
+ "n_medidas": 897,
+ "nome": "certificados-raiz",
+ "origem": "results/campaigns/avaliacao",
+ "raiz_registros": ".",
+ "semente_ordem": 0,
+ "tipo": "certificados_raiz"
+}

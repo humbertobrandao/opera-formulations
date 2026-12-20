@@ -1,0 +1,78 @@
+{
+ "base": "phishing",
+ "colunas_categoricas": 0,
+ "colunas_numericas": 30,
+ "contagens": {
+  "audit": {
+   "neg": 1539,
+   "pos": 1224
+  },
+  "development": {
+   "neg": 3078,
+   "pos": 2449
+  },
+  "fold0_train": {
+   "neg": 2052,
+   "pos": 1632
+  },
+  "fold0_validation": {
+   "neg": 1026,
+   "pos": 817
+  },
+  "fold1_train": {
+   "neg": 2052,
+   "pos": 1633
+  },
+  "fold1_validation": {
+   "neg": 1026,
+   "pos": 816
+  },
+  "fold2_train": {
+   "neg": 2052,
+   "pos": 1633
+  },
+  "fold2_validation": {
+   "neg": 1026,
+   "pos": 816
+  },
+  "test": {
+   "low_information": false,
+   "neg": 1540,
+   "pos": 1225
+  }
+ },
+ "elegivel": true,
+ "erro_caro": "FN",
+ "falhas": {},
+ "modelos": 20,
+ "motivos_inelegivel": [],
+ "n": 11055,
+ "n_auditoria": 2763,
+ "positivos": 4898,
+ "segundos_por_modelo": {
+  "ET1": 4.269745288416743,
+  "ET2": 8.80647292919457,
+  "HGB1": 2.1523032607510686,
+  "HGB2": 3.2826772648841143,
+  "HGB3": 5.088086036033928,
+  "KNN1": 0.4697960773482919,
+  "KNN2": 0.5353440782055259,
+  "LR1": 0.13749249000102282,
+  "LR2": 0.1333204386755824,
+  "LR3": 0.1318156998604536,
+  "MLP1": 17.27326484490186,
+  "MLP2": 19.611583152785897,
+  "MLP3": 11.90760144405067,
+  "NB1": 0.08649416174739599,
+  "NB2": 0.08539777342230082,
+  "RF1": 3.518767368979752,
+  "RF2": 4.9180957255885005,
+  "RF3": 3.3566262619569898,
+  "SVM1": 0.10683357529342175,
+  "SVM2": 0.1105055408552289
+ },
+ "semente_celula": 0,
+ "sha256_registro": "d773288b419a874ff60922f12d9d1c9e5f2bb0b1673b15a10357ea97abc9399e",
+ "t_total_s": 87.45018080342561,
+ "tipo": "heterogeneo"
+}

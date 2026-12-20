@@ -1,0 +1,12 @@
+{"classe": "nao_cronometrada", "gurobi": false, "job_id": "j00000", "metodo": "POOL-heterogeneo", "orcamento_s": 0.0, "ordem": 0, "papel": "medida", "query_id": "shoppers", "semente": 0}
+{"classe": "nao_cronometrada", "gurobi": false, "job_id": "j00001", "metodo": "POOL-heterogeneo", "orcamento_s": 0.0, "ordem": 1, "papel": "medida", "query_id": "htru2", "semente": 0}
+{"classe": "nao_cronometrada", "gurobi": false, "job_id": "j00002", "metodo": "POOL-heterogeneo", "orcamento_s": 0.0, "ordem": 2, "papel": "medida", "query_id": "phishing", "semente": 0}
+{"classe": "nao_cronometrada", "gurobi": false, "job_id": "j00003", "metodo": "POOL-heterogeneo", "orcamento_s": 0.0, "ordem": 3, "papel": "medida", "query_id": "magic", "semente": 0}
+{"classe": "nao_cronometrada", "gurobi": false, "job_id": "j00004", "metodo": "POOL-heterogeneo", "orcamento_s": 0.0, "ordem": 4, "papel": "medida", "query_id": "aps", "semente": 0}
+{"classe": "nao_cronometrada", "gurobi": false, "job_id": "j00005", "metodo": "POOL-heterogeneo", "orcamento_s": 0.0, "ordem": 5, "papel": "medida", "query_id": "spambase", "semente": 0}
+{"classe": "nao_cronometrada", "gurobi": false, "job_id": "j00006", "metodo": "POOL-heterogeneo", "orcamento_s": 0.0, "ordem": 6, "papel": "medida", "query_id": "australian", "semente": 0}
+{"classe": "nao_cronometrada", "gurobi": false, "job_id": "j00007", "metodo": "POOL-heterogeneo", "orcamento_s": 0.0, "ordem": 7, "papel": "medida", "query_id": "polish", "semente": 0}
+{"classe": "nao_cronometrada", "gurobi": false, "job_id": "j00008", "metodo": "POOL-heterogeneo", "orcamento_s": 0.0, "ordem": 8, "papel": "medida", "query_id": "nomao", "semente": 0}
+{"classe": "nao_cronometrada", "gurobi": false, "job_id": "j00009", "metodo": "POOL-heterogeneo", "orcamento_s": 0.0, "ordem": 9, "papel": "medida", "query_id": "bank", "semente": 0}
+{"classe": "nao_cronometrada", "gurobi": false, "job_id": "j00010", "metodo": "POOL-heterogeneo", "orcamento_s": 0.0, "ordem": 10, "papel": "medida", "query_id": "adult", "semente": 0}
+{"classe": "nao_cronometrada", "gurobi": false, "job_id": "j00011", "metodo": "POOL-heterogeneo", "orcamento_s": 0.0, "ordem": 11, "papel": "medida", "query_id": "churn", "semente": 0}
