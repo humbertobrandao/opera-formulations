@@ -36,8 +36,8 @@ import sys
 import tarfile
 
 CAMPAIGNS = ("triagem-avaliacao", "avaliacao", "avaliacao-orfaos", "verdade-avaliacao", "desenvolvimento",
-             "ablacoes", "certificados-raiz", "mecanismo", "triagem-apoio", "apoio", "pools-arvores",
-             "pools-heterogeneo")
+             "ablacoes", "certificados-raiz", "mecanismo", "triagem-apoio", "apoio", "apoio-orfaos",
+             "pools-arvores", "pools-heterogeneo")
 RESULT_DIRS = ("results/avaliacao", "results/apoio", "results/desenvolvimento")
 EMPTY_SUBDIRS = ("claims", "instances")
 GIB = 1024 ** 3
@@ -141,6 +141,9 @@ def main(argv=None) -> int:
     ap.add_argument("--campaigns", nargs="*", default=list(CAMPAIGNS))
     ap.add_argument("--allow-incomplete", action="store_true", help="pack campaigns with jobs still missing")
     ap.add_argument("--force", action="store_true", help="pack while campaign containers run")
+    ap.add_argument("--only", nargs="*", choices=["pools", "results", "certificates"],
+                    default=["pools", "results", "certificates"],
+                    help="archives to build (the article branch carries pools and results in git)")
     args = ap.parse_args(argv)
     say = lambda m: print(f"{datetime.datetime.now():%Y-%m-%d %H:%M:%S} [repro-pack] {m}", flush=True)
     part = args.part_mb * 1024 ** 2
@@ -215,9 +218,12 @@ def main(argv=None) -> int:
                     n += 1
         return n
 
-    archive("pools.tar", "w|", pools)
-    archive("results.tar.gz", "w|gz", results)
-    archive("certificates.tar", "w|", certificates)
+    if "pools" in args.only:
+        archive("pools.tar", "w|", pools)
+    if "results" in args.only:
+        archive("results.tar.gz", "w|gz", results)
+    if "certificates" in args.only:
+        archive("certificates.tar", "w|", certificates)
     with open(os.path.join(args.out, "MANIFEST.json"), "w", encoding="utf-8") as fh:
         json.dump(manifest, fh, indent=1, sort_keys=True)
     nparts = sum(len(a["parts"]) for a in manifest["arquivos"].values())

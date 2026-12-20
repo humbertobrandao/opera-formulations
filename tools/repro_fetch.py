@@ -86,7 +86,8 @@ def main(argv=None) -> int:
     ap.add_argument("--tag", help="release tag, e.g. data-v1")
     ap.add_argument("--repo", default=REPO)
     ap.add_argument("--from", dest="src", help="directory that already holds MANIFEST.json and the parts")
-    ap.add_argument("--only", nargs="*", choices=sorted(NAMES), default=sorted(NAMES))
+    ap.add_argument("--only", nargs="*", choices=sorted(NAMES), default=None,
+                    help="archives to fetch (default: every archive of the release)")
     ap.add_argument("--dest", default=".")
     ap.add_argument("--overwrite", action="store_true")
     args = ap.parse_args(argv)
@@ -106,7 +107,11 @@ def main(argv=None) -> int:
     with open(man_path, encoding="utf-8") as fh:
         manifest = json.load(fh)
     say(f"release {manifest.get('tag')} of commit {manifest.get('commit')}")
-    for key in args.only:
+    keys = args.only if args.only is not None else [k for k, n in NAMES.items() if n in manifest["arquivos"]]
+    for key in keys:
+        if NAMES[key] not in manifest["arquivos"]:
+            say(f"FAIL the release has no {NAMES[key]}")
+            return 1
         name = NAMES[key]
         info = manifest["arquivos"][name]
         paths = []

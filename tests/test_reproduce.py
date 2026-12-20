@@ -82,3 +82,25 @@ def test_fetch_refuses_paths_outside_the_destination(tmp_path):
     with tarfile.open(fileobj=buf, mode="r|") as tar:
         with pytest.raises(RuntimeError):
             list(fetch.safe_members(tar, str(tmp_path), False, []))
+
+
+def test_certificates_only_release(tmp_path, monkeypatch):
+    """The article branch carries pools and records in git; the release holds the
+    certificates alone, and the fetch takes every archive the manifest lists."""
+    pack, fetch = _tool("repro_pack"), _tool("repro_fetch")
+    src, dst = tmp_path / "src", tmp_path / "dst"
+    src.mkdir()
+    dst.mkdir()
+    files = _tree(src)
+    monkeypatch.chdir(src)
+    monkeypatch.setattr(pack, "containers_running", lambda: False)
+    assert pack.main(["--out", str(tmp_path / "parts"), "--tag", "t", "--only", "certificates",
+                      "--campaigns", "avaliacao"]) == 0
+    man = json.load(open(tmp_path / "parts" / "MANIFEST.json"))
+    assert list(man["arquivos"]) == ["certificates.tar"]
+    monkeypatch.chdir(dst)
+    assert fetch.main(["--from", str(tmp_path / "parts")]) == 0
+    cert = "results/campaigns/avaliacao/certificates/abc.jsonl.zst"
+    assert (dst / cert).read_bytes() == files[cert]
+    assert not (dst / "data").exists()
+    assert fetch.main(["--from", str(tmp_path / "parts"), "--only", "pools"]) == 1
