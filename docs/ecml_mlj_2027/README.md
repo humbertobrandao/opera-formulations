@@ -145,6 +145,8 @@ tools/run.sh test-partition-report --out-dir results/avaliacao/particao_teste
 | `support-report` | ablations, root certificates, mechanism sample, scale, heterogeneous pools, sensitivity, supplement and development block (Appendices D and F) |
 | `test-partition-report` | the descriptive analysis of the test partition (Appendix F) |
 
+The article cites "the reports of the repository" for its complementary results; they are these files. `relatorio_final.md` holds the frontier by group, the results by cost ratio, B by dataset, the repetitions, the diagnostics of the formulations and the development datasets; `relatorio_apoio.md` holds the ablations with nodes and times, the root certificates, the mechanism sample and the support blocks; `CAMPAIGN.md` holds the detail of every protocol deviation. The published copies are in `results/avaliacao/relatorio_final/` and `results/avaliacao/relatorio_apoio/`.
+
 `test-partition-report` first checks, on the audit partition, every recorded utility, reference and rank map, and only then evaluates each rule once on the test partition.
 
 ### 4.3 Numbers to compare
