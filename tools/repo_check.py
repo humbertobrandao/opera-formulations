@@ -40,7 +40,7 @@ REQUIRED_GITIGNORE = ["data/raw/", ".env", "*.lic"]
 MAX_FILE_BYTES = 95_000_000
 
 # Branch names allowed in this repository.
-BRANCH_PATTERN = re.compile(r"^(main|paper|pilot|campaign-[a-z0-9-]+|study-[a-z0-9-]+|infra-[a-z0-9-]+)$")
+BRANCH_PATTERN = re.compile(r"^(main|paper|pilot|ecml_mlj_2027|campaign-[a-z0-9-]+|study-[a-z0-9-]+|infra-[a-z0-9-]+)$")
 
 # Identifiers a CAMPAIGN.md must name (plan 009): HP is the main hypothesis,
 # HA1-HA3 the supporting hypotheses of its Section 7, and "plan 009 Section x.y"
@@ -83,6 +83,10 @@ PORTUGUESE_MARKERS = re.compile(
 ALLOWED_NAMES = re.compile("Brand\u00e3o|S\u00e3o Paulo|Concei\u00e7\u00e3o|Assun\u00e7\u00e3o")
 # These two files hold the Portuguese patterns themselves, so they are exempt.
 EXEMPT_FROM_LANGUAGE_SCAN = {"tools/repo_check.py", "tools/repo_check_selftest.py"}
+# Published data products (pools, registries, run records, reports): their field
+# names are Portuguese by design and are translated in the README of the article
+# branch. They are scanned for secrets and AI mentions, not for language.
+DATA_PREFIXES_EXEMPT_FROM_LANGUAGE_SCAN = ("results/", "data/pools/")
 
 # Files that must never be tracked (solver binaries and licenses, raw data).
 FORBIDDEN_TRACKED = re.compile(r"(^|/)((cplex|gurobi)[^/]*\.(jar|so|dll|dylib)|[^/]*\.lic|cplex_studio[^/]*|access\.ilm)$|^data/raw/|^models/", re.IGNORECASE)
@@ -210,7 +214,7 @@ def check_repo(root, rep):
         for word in FORBIDDEN_MENTIONS:
             if re.search(r"(?<![a-z0-9])" + re.escape(word) + r"(?![a-z0-9])", lower):
                 mention_hits.append(f + ": " + word)
-        if f in EXEMPT_FROM_LANGUAGE_SCAN:
+        if f in EXEMPT_FROM_LANGUAGE_SCAN or f.startswith(DATA_PREFIXES_EXEMPT_FROM_LANGUAGE_SCAN):
             continue
         cleaned = ALLOWED_NAMES.sub("", text)
         for lineno, line in enumerate(cleaned.splitlines(), 1):
